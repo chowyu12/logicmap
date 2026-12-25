@@ -1,6 +1,6 @@
 # LogicMap
 
-LogicMap 把 Go 源码中的条件、循环和返回值整理成可核对的业务步骤。默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。准备修改服务方法时，也可以从数据库表、字段、gRPC 方法或 Go 函数反查受影响的 HTTP API，在桌面端展开调用路径，或用 CLI 导出结果。
+LogicMap 把 Go 源码中的条件、循环和返回值整理成可核对的业务步骤。默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。准备修改服务方法时，也可以从 Redis Key 或前缀、数据库表、字段、gRPC 方法或 Go 函数反查受影响的 HTTP API，在桌面端展开调用路径，或用 CLI 导出结果。
 
 [快速开始](#快速开始) · [API 目录](#api-目录) · [反查 HTTP API](#反查-http-api) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [业务流程](#业务流程图) · [数据库查询](#数据库查询) · [实现逻辑](#从实现中读出业务规则) · [gRPC 缓存](#下游仓库没有检出时) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
 
@@ -107,6 +107,20 @@ flowchart TD
 - 本地运行 `go test -count=1 ./internal/analysis -run TestHTTPThroughGRPC -v` 可验证从 HTTP 路由到客户端封装、gRPC 注册和服务实现的完整链路。测试仓库由测试程序临时创建。
 
 ## 反查 HTTP API
+
+### 按 Redis Key 或前缀反查
+
+```bash
+logicmap api callers -redis-key 'orders:latest' ./gateway ./services
+logicmap api callers -redis-prefix 'orders:' -access read ./workspace
+logicmap api callers -redis-prefix 'orders:' -access write -json ./workspace
+```
+
+桌面端打开「反查 API」，选择「Redis Key」或「Redis 前缀」，也可以从业务流程图的 Redis 节点发起查询。精确匹配和前缀匹配都区分大小写，前缀不需要加星号。展开结果可查看 HTTP 入口、Go 调用、途经的 gRPC 服务及实现、Redis 操作行和可定位的客户端实现。
+
+- 同一入口的多次访问分别展示，按路由注册去重统计 API 数。每个命中点给出一条可达路径，优先选择确定路径。GET、MGET、HGET 等归为读取，SET、DEL、EXPIRE 等归为写入，GETDEL、INCR 等在两种筛选中均可见。
+- 过期策略按调用点展示。例如 `SET` 传入 `7 * 24 * time.Hour` 显示 7 天，普通 GET 不改变过期时间。静态分析不连接 Redis，无法获知当前剩余 TTL。裸数字不假设时间单位。
+- 支持常量、局部变量、字符串拼接、常见 Sprintf 模板及最多六层辅助函数传参。动态模板以 `{…}` 标识未知部分，匹配时列为候选。前缀查询需要已知开头。纯运行时键、复杂分支赋值、自定义命令、脚本及运行时键改写可能遗漏或误判。JSON 的 `Matches[].Redis` 包含键、命令、读写标记、过期参数、策略和调用位置。
 
 ### 按数据库表或字段反查
 

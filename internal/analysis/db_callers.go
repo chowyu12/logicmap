@@ -243,23 +243,7 @@ func (t DatabaseTarget) modelAccess(q *DatabaseQuery) DatabaseAccess {
 
 func (out *CallerReport) databasePaths(apis []API, entries map[Location]*method, incoming map[*method][]arc, queue []*method) {
 	t := *out.Database
-	b := flowBuilder{methods: queue, graph: &CallGraph{}, calls: make([]map[token.Pos][]CallEdge, len(queue))}
-	ids := map[*method]int{}
-	for i, m := range queue {
-		ids[m] = i
-	}
-	for i, m := range queue {
-		for _, step := range incoming[m] {
-			e := step.edge
-			e.To = i
-			e.From = ids[step.from]
-			if b.calls[e.From] == nil {
-				b.calls[e.From] = map[token.Pos][]CallEdge{}
-			}
-			b.calls[e.From][e.pos] = append(b.calls[e.From][e.pos], e)
-			b.graph.Edges = append(b.graph.Edges, e)
-		}
-	}
+	b, ids := callerGraph(queue, incoming)
 	cache := map[*unit]*dbBindings{}
 	for i, m := range queue {
 		if m.decl.Body == nil {
@@ -314,13 +298,27 @@ func (out *CallerReport) databasePaths(apis []API, entries map[Location]*method,
 			}
 		}
 	}
-	seen := map[int]bool{}
-	for _, p := range out.Matches {
-		seen[p.apiIndex] = true
-	}
-	out.MatchedAPIs = len(seen)
 }
-
+func callerGraph(queue []*method, incoming map[*method][]arc) (flowBuilder, map[*method]int) {
+	b := flowBuilder{methods: queue, graph: &CallGraph{}, calls: make([]map[token.Pos][]CallEdge, len(queue))}
+	ids := map[*method]int{}
+	for i, m := range queue {
+		ids[m] = i
+	}
+	for i, m := range queue {
+		for _, step := range incoming[m] {
+			e := step.edge
+			e.To = i
+			e.From = ids[step.from]
+			if b.calls[e.From] == nil {
+				b.calls[e.From] = map[token.Pos][]CallEdge{}
+			}
+			b.calls[e.From][e.pos] = append(b.calls[e.From][e.pos], e)
+			b.graph.Edges = append(b.graph.Edges, e)
+		}
+	}
+	return b, ids
+}
 func (b *flowBuilder) executionPath(start int, site Location) []arc {
 	paths := map[int][]arc{start: {}}
 	queue := []int{start}

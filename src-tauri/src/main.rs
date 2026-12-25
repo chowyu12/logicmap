@@ -172,6 +172,34 @@ async fn trace_api(
     )
 }
 #[tauri::command]
+async fn redis_callers(
+    state: tauri::State<'_, Roots>,
+    key: String,
+    prefix: bool,
+    access: String,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    if roots.is_empty() {
+        return Err("请重新打开工作区".into());
+    }
+    run(
+        &[
+            "api",
+            "callers",
+            "-json",
+            if prefix {
+                "-redis-prefix"
+            } else {
+                "-redis-key"
+            },
+            &key,
+            "-access",
+            &access,
+        ],
+        &roots,
+    )
+}
+#[tauri::command]
 async fn database_callers(
     state: tauri::State<'_, Roots>,
     table: String,
@@ -244,6 +272,7 @@ fn main() {
             analyze_file,
             trace_calls,
             trace_api,
+            redis_callers,
             database_callers,
             api_callers
         ])

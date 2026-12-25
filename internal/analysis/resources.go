@@ -12,6 +12,8 @@ import (
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
 	System, Operation, Key, TTL string
+	Dynamic                     bool   `json:",omitempty"`
+	Prefix                      string `json:",omitempty"`
 	Path                        []string
 	Site                        Location
 }
@@ -34,6 +36,30 @@ func (r Resource) summary() string {
 	return strings.TrimSpace(text)
 }
 func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
+	r := b.clientAt(i, c)
+	if r == nil || r.System != "Redis" {
+		return r
+	}
+	m := b.methods[i]
+	k := keyOffset(m, c)
+	scope := redisScope{m: m}
+	key := scope.key(c.Args[k], 0)
+	r.Key = key.display()
+	if len(key) > 1 {
+		r.Dynamic = true
+		r.Prefix = key[0]
+	}
+	if strings.Join(key, "") == "" {
+		r.Key = m.src.text(c.Args[k])
+	}
+	if ttl := expiryArg(r.Operation, c.Args[k:]); ttl != nil {
+		r.TTL = scope.expiry(ttl, 0)
+	}
+	return r
+}
+
+func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
+
 	m := b.methods[i]
 	sel, ok := c.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -50,6 +76,16 @@ func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
 		}
 	}
 	if id := ident(sel.X); id != "" {
+		if _, ok := redisOps[strings.ToUpper(name)]; ok && !strings.Contains(receiver, "redis") {
+			scope := redisScope{m: m}
+			if at, val := scope.resolve(sel.X); val != nil {
+				if ctor, ok := val.(*ast.CallExpr); ok {
+					addType(at.m.src, ctor.Fun)
+				} else {
+					addType(at.m.src, val)
+				}
+			}
+		}
 		for _, p := range m.decl.Type.Params.List {
 			for _, n := range p.Names {
 				if n.Name == id {
@@ -97,15 +133,26 @@ func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
 	if !strings.Contains(receiver, "redis") && !strings.Contains(origin, "redis") {
 		return nil
 	}
-	switch strings.ToUpper(name) {
-	case "GET", "SET", "SETNX", "HGET", "HSET", "HGETALL", "DEL", "EXISTS", "EXPIRE", "INCR", "MGET", "MSET", "ZADD", "LPUSH", "SADD":
-	default:
+	op := strings.ToUpper(name)
+	if _, ok := redisOps[op]; !ok {
 		return nil
 	}
+	k := keyOffset(m, c)
+	if k >= len(c.Args) {
+		return nil
+	}
+	r.System = "Redis"
+	r.Operation = op
+	return r
+}
+func keyOffset(m *method, c *ast.CallExpr) int {
 	k := 0
 	if len(c.Args) > 1 {
 		arg := strings.ToLower(shortName(c.Args[0]))
 		ctx := false
+		if call, ok := c.Args[0].(*ast.CallExpr); ok {
+			arg = strings.ToLower(shortName(call.Fun))
+		}
 		for _, p := range m.decl.Type.Params.List {
 			if shortName(p.Type) == "Context" {
 				for _, n := range p.Names {
@@ -119,26 +166,7 @@ func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
 			k++
 		}
 	}
-	if k >= len(c.Args) {
-		return nil
-	}
-	r.System = "Redis"
-	r.Operation = strings.ToUpper(name)
-	key := c.Args[k]
-	r.Key = sqlArgument(m, key)
-	if r.Key == "" {
-		r.Key = m.src.text(key)
-	}
-	if (r.Operation == "SET" || r.Operation == "SETNX") && len(c.Args) > k+2 || r.Operation == "EXPIRE" && len(c.Args) > k+1 {
-		ttl := c.Args[len(c.Args)-1]
-		r.TTL = m.src.text(ttl)
-		if v := m.src.globals[ident(ttl)]; v.expr != nil {
-			if _, ok := v.expr.(*ast.BinaryExpr); ok {
-				r.TTL = v.file.text(v.expr)
-			}
-		}
-	}
-	return r
+	return k
 }
 
 var batchSQL = regexp.MustCompile("(?i)^insert\\s+into\\s+([`a-z0-9_.]+)\\s*$")

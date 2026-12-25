@@ -219,7 +219,7 @@ func (r *resolver) load(u *unit) {
 							if id.Name == "_" {
 								continue
 							}
-							if v.Type != nil {
+							if v.Type != nil && d.Tok != token.CONST {
 								u.globals[id.Name] = typeExpr{f, v.Type}
 							} else if i < len(v.Values) {
 								u.globals[id.Name] = typeExpr{f, v.Values[i]}

@@ -23,7 +23,7 @@ func DatabaseCallers(paths []string, t DatabaseTarget) (CallerReport, error) {
 	if t.Table == "" || t.Access != "" && t.Access != "read" && t.Access != "write" {
 		return CallerReport{}, fmt.Errorf("请指定 -table 表名，-access 可选 read 或 write")
 	}
-	return callers(paths, "", TraceOptions{Root: -1, Repo: -1}, &t)
+	return callers(paths, "", TraceOptions{Root: -1, Repo: -1}, &t, nil)
 }
 func (t DatabaseTarget) table(name string) bool {
 	return strings.EqualFold(name, t.Table) || !strings.Contains(t.Table, ".") && strings.EqualFold(name[strings.LastIndex(name, ".")+1:], t.Table)

@@ -7,6 +7,8 @@ import (
 )
 
 type CallerReport struct {
+	Redis                                    *RedisTarget    `json:",omitempty"`
+	UnknownKeys                              int             `json:",omitempty"`
 	Database                                 *DatabaseTarget `json:",omitempty"`
 	MatchedAPIs                              int
 	Roots                                    []string
@@ -18,6 +20,7 @@ type CallerReport struct {
 	Matches                                  []CallerPath
 }
 type CallerPath struct {
+	Redis        *RedisAccess `json:",omitempty"`
 	apiIndex     int
 	Access       *DatabaseAccess `json:",omitempty"`
 	Method, Path string
@@ -35,11 +38,11 @@ type arc struct {
 // Callers walks the union of all HTTP-reachable functions once. A service
 // method matches the dispatch edge, never a plain Go call to the same server.
 func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
-	return callers(paths, rpc, o, nil)
+	return callers(paths, rpc, o, nil, nil)
 }
-func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget) (CallerReport, error) {
-	out := CallerReport{Matches: []CallerPath{}, Database: db}
-	if db == nil {
+func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, redis *RedisTarget) (CallerReport, error) {
+	out := CallerReport{Matches: []CallerPath{}, Database: db, Redis: redis}
+	if db == nil && redis == nil {
 		if (rpc == "") == (o.Func == "") || o.Line < 0 || o.Root < -1 || rpc != "" && (o.File != "" || o.Line != 0 || o.Root >= 0) {
 			return out, fmt.Errorf("请指定 -rpc 服务名.方法名 或 -func 函数名，位置参数仅适用于函数")
 		}
@@ -52,7 +55,7 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget) (Ca
 	out.Roots, out.Repositories, out.Warnings = ws.Roots, ws.Repositories, ws.Warnings
 	out.TotalAPIs = len(ws.APIs)
 	var target *method
-	if rpc == "" && db == nil {
+	if rpc == "" && db == nil && redis == nil {
 		matches := r.matches(o)
 		if len(matches) == 0 {
 			return out, fmt.Errorf("未找到函数 %s", o.Func)
@@ -101,12 +104,18 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget) (Ca
 		}, func(int, string, string) { out.Gaps++ })
 	}
 	out.Visited = len(queue)
-	if db != nil {
+	if redis != nil {
+		out.redisPaths(ws.APIs, entries, incoming, queue, r)
+	} else if db != nil {
 		out.databasePaths(ws.APIs, entries, incoming, queue)
 	} else {
 		out.paths(ws.APIs, entries, incoming, target, seeds, nil, nil)
-		out.MatchedAPIs = len(out.Matches)
 	}
+	seen := map[int]bool{}
+	for _, p := range out.Matches {
+		seen[p.apiIndex] = true
+	}
+	out.MatchedAPIs = len(seen)
 	return out, nil
 }
 func (out *CallerReport) paths(apis []API, entries map[Location]*method, incoming map[*method][]arc, target *method, seeds, tail []arc, access *DatabaseAccess) {

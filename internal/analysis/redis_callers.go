@@ -1,0 +1,287 @@
+package analysis
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"regexp"
+	"strings"
+)
+
+type RedisTarget struct{ Key, Prefix, Access string }
+type RedisAccess struct {
+	Key, Operation, TTL, Expiry string
+	Read, Write, Candidate      bool
+	Site                        Location
+	Clients                     []Location
+}
+
+func RedisCallers(paths []string, t RedisTarget) (CallerReport, error) {
+	if (t.Key == "") == (t.Prefix == "") || (t.Access != "" && t.Access != "read" && t.Access != "write") {
+		return CallerReport{}, fmt.Errorf("请指定一个非空 -redis-key 或 -redis-prefix，-access 仅支持 read 或 write")
+	}
+	return callers(paths, "", TraceOptions{Root: -1, Repo: -1}, nil, &t)
+}
+
+var redisOps = func() map[string]string {
+	ops := map[string]string{}
+	for mode, names := range map[string]string{
+		"r":  "GET MGET EXISTS TTL PTTL TYPE STRLEN HGET HMGET HGETALL HEXISTS HLEN HKEYS HVALS LLEN LRANGE LINDEX SMEMBERS SISMEMBER SCARD ZRANGE ZREVRANGE ZRANGEBYSCORE ZSCORE ZCARD ZCOUNT XRANGE XLEN",
+		"w":  "SET SETEX SETNX SETXX MSET MSETNX DEL UNLINK EXPIRE EXPIREAT PEXPIRE PEXPIREAT PERSIST HSET HMSET HSETNX HDEL LPUSH RPUSH LTRIM LSET SADD SREM ZADD ZREM XADD XDEL",
+		"rw": "GETSET GETDEL GETEX INCR INCRBY INCRBYFLOAT DECR DECRBY APPEND HINCRBY HINCRBYFLOAT LPOP RPOP SPOP ZINCRBY",
+	} {
+		for _, n := range strings.Fields(names) {
+			ops[n] = mode
+		}
+	}
+	return ops
+}()
+
+// Each gap between literal chunks represents one unknown substring.
+type keyPattern []string
+
+func (p keyPattern) display() string { return strings.Join(p, "{…}") }
+func (p keyPattern) join(q keyPattern) keyPattern {
+	result := append(keyPattern{}, p...)
+	result[len(result)-1] += q[0]
+	return append(result, q[1:]...)
+}
+func (p keyPattern) matches(t RedisTarget) bool {
+	if len(p) == 1 {
+		return t.Key != "" && p[0] == t.Key || t.Prefix != "" && strings.HasPrefix(p[0], t.Prefix)
+	}
+	if t.Prefix != "" {
+		return p[0] != "" && (strings.HasPrefix(p[0], t.Prefix) || strings.HasPrefix(t.Prefix, p[0]))
+	}
+	parts := make([]string, len(p))
+	for i, x := range p {
+		parts[i] = regexp.QuoteMeta(x)
+	}
+	ok, _ := regexp.MatchString("(?s)^"+strings.Join(parts, ".*")+"$", t.Key)
+	return ok
+}
+
+type redisScope struct {
+	m       *method
+	r       *resolver
+	parent  *redisScope
+	args    []ast.Expr
+	pending *bool
+}
+
+func (s redisScope) resolve(e ast.Expr) (redisScope, ast.Expr) {
+	f := s.m.src
+	var v typeExpr
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return s, x.X
+	case *ast.SelectorExpr:
+		if s.r != nil && f.imports[ident(x.X)] != "" {
+			if units := s.r.imports(f, ident(x.X)); len(units) == 1 {
+				s.r.load(units[0])
+				v = units[0].globals[x.Sel.Name]
+			}
+		}
+	case *ast.Ident:
+		if d := s.m.decl; d != nil {
+			var local ast.Expr
+			ast.Inspect(d.Body, func(n ast.Node) bool {
+				if n == nil || n.Pos() >= e.Pos() {
+					return false
+				}
+				switch a := n.(type) {
+				case *ast.BlockStmt:
+					return a.End() >= e.Pos()
+				case *ast.FuncLit:
+					return a.End() >= e.Pos()
+				case *ast.AssignStmt:
+					if a.End() < e.Pos() && len(a.Lhs) == len(a.Rhs) {
+						for i, l := range a.Lhs {
+							if id, ok := l.(*ast.Ident); ok && id.Name == x.Name {
+								local = a.Rhs[i]
+							}
+						}
+					}
+				case *ast.ValueSpec:
+					for i, id := range a.Names {
+						if id.Name == x.Name && i < len(a.Values) && a.End() < e.Pos() {
+							local = a.Values[i]
+						}
+					}
+				}
+				return true
+			})
+			if local != nil {
+				return s, local
+			}
+			i := 0
+			for _, p := range d.Type.Params.List {
+				for _, id := range p.Names {
+					if id.Name == x.Name {
+						if s.parent != nil && i < len(s.args) {
+							return *s.parent, s.args[i]
+						}
+						if s.pending != nil {
+							*s.pending = true
+						}
+						return s, nil
+					}
+					i++
+				}
+			}
+		}
+		v = f.globals[x.Name]
+	}
+	if v.expr != nil {
+		return redisScope{m: &method{src: v.file}, r: s.r}, v.expr
+	}
+	return s, nil
+}
+
+var redisFormat = regexp.MustCompile("%[-+# 0-9.]*[a-zA-Z%]")
+
+func (s redisScope) key(e ast.Expr, d int) keyPattern {
+	unknown := keyPattern{"", ""}
+	if d > 16 {
+		return unknown
+	}
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			return keyPattern{lit(x)}
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			return s.key(x.X, d+1).join(s.key(x.Y, d+1))
+		}
+	case *ast.CallExpr:
+		if shortName(x.Fun) == "Sprintf" && len(x.Args) > 0 {
+			format := s.key(x.Args[0], d+1)
+			if len(format) != 1 {
+				return unknown
+			}
+			str := format[0]
+			pos, i := 0, 1
+			out := keyPattern{""}
+			for _, idx := range redisFormat.FindAllStringIndex(str, -1) {
+				out = out.join(keyPattern{str[pos:idx[0]]})
+				spec := str[idx[0]:idx[1]]
+				pos = idx[1]
+				if spec == "%%" {
+					out = out.join(keyPattern{"%"})
+					continue
+				}
+				if i >= len(x.Args) {
+					return unknown
+				}
+				part := unknown
+				if spec == "%s" || spec == "%v" {
+					part = s.key(x.Args[i], d+1)
+				}
+				out = out.join(part)
+				i++
+			}
+			return out.join(keyPattern{str[pos:]})
+		}
+	default:
+		if next, val := s.resolve(e); val != nil {
+			return next.key(val, d+1)
+		}
+	}
+	return unknown
+}
+
+func (out *CallerReport) redisPaths(apis []API, entries map[Location]*method, incoming map[*method][]arc, queue []*method, r *resolver) {
+	b, _ := callerGraph(queue, incoming)
+	t := *out.Redis
+	for i, m := range queue {
+		if m.decl.Body == nil {
+			continue
+		}
+		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			op := strings.ToUpper(shortName(c.Fun))
+			mode := redisOps[op]
+			if mode == "" || t.Access == "read" && mode == "w" || t.Access == "write" && mode == "r" {
+				return true
+			}
+			resource := b.clientAt(i, c)
+			if resource == nil || resource.System != "Redis" {
+				return true
+			}
+			args := c.Args[keyOffset(m, c):]
+			base := RedisAccess{Operation: op, Read: strings.Contains(mode, "r"), Write: strings.Contains(mode, "w"), Site: resource.Site}
+			for _, edge := range b.calls[i][c.Lparen] {
+				base.Clients = append(base.Clients, queue[edge.To].loc)
+			}
+			stride := len(args)
+			switch op {
+			case "DEL", "UNLINK", "EXISTS", "MGET":
+				stride = 1
+			case "MSET", "MSETNX":
+				stride = 2
+			}
+			for k := 0; k < len(args); k += stride {
+				// Bind wrapper parameters along a specific caller path. Never propagate a
+				// key from one invocation to all other callers of the same helper.
+				var visit func(*method, []arc, [][]ast.Expr)
+				visit = func(outer *method, tail []arc, arguments [][]ast.Expr) {
+					pending := false
+					scope := &redisScope{m: outer, r: r, pending: &pending}
+					for j, a := range tail {
+						scope = &redisScope{m: a.to, r: r, parent: scope, args: arguments[j], pending: &pending}
+					}
+					key := scope.key(args[k], 0)
+					a := base
+					if ttl := expiryArg(op, args); ttl != nil {
+						a.TTL = scope.expiry(ttl, 0)
+					}
+					if pending && len(tail) < 6 && len(incoming[outer]) > 0 {
+						bound := false
+						for _, step := range incoming[outer] {
+							if step.edge.RPC != "" || step.from == outer {
+								continue
+							}
+							var argsAtCall []ast.Expr
+							ast.Inspect(step.from.decl.Body, func(n ast.Node) bool {
+								if call, ok := n.(*ast.CallExpr); ok && call.Lparen == step.edge.pos {
+									argsAtCall = call.Args
+								}
+								return argsAtCall == nil
+							})
+							if argsAtCall != nil {
+								bound = true
+								visit(step.from, append([]arc{step}, tail...), append([][]ast.Expr{argsAtCall}, arguments...))
+							}
+						}
+						if bound {
+							return
+						}
+					}
+					if strings.Join(key, "") == "" {
+						out.UnknownKeys++
+						return
+					}
+					if !key.matches(t) {
+						return
+					}
+					a.Key = key.display()
+					a.Candidate = len(key) > 1
+					a.Expiry = expiryLabel(op, a.TTL)
+					start := len(out.Matches)
+					out.paths(apis, entries, incoming, outer, nil, tail, nil)
+					for j := start; j < len(out.Matches); j++ {
+						p := &out.Matches[j]
+						p.Redis = &a
+						p.Candidate = p.Candidate || a.Candidate
+					}
+				}
+				visit(m, nil, nil)
+			}
+			return true
+		})
+	}
+}

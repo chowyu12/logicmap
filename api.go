@@ -15,6 +15,7 @@ const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
 logicmap api trace METHOD /path [-logic | -db | -flow | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api callers (-redis-key 键 | -redis-prefix 前缀) [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
 func apiCommand(args []string, w io.Writer) error {
@@ -168,6 +169,9 @@ func callers(args []string, w io.Writer) error {
 	flags.StringVar(&o.File, "file", "", "相对根目录的文件路径")
 	flags.IntVar(&o.Line, "line", 0, "函数声明行")
 	flags.IntVar(&o.Root, "root", -1, "根目录编号")
+	var redis analysis.RedisTarget
+	flags.StringVar(&redis.Key, "redis-key", "", "精确匹配 Redis Key")
+	flags.StringVar(&redis.Prefix, "redis-prefix", "", "按 Redis Key 前缀查询")
 	var db analysis.DatabaseTarget
 	flags.StringVar(&db.Table, "table", "", "数据库表名")
 	flags.StringVar(&db.Column, "column", "", "字段名")
@@ -182,7 +186,19 @@ func callers(args []string, w io.Writer) error {
 	}
 	var g analysis.CallerReport
 	var err error
-	if db.Table != "" || db.Column != "" || db.Access != "" {
+	nr := 0
+	flags.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "redis-") {
+			nr++
+		}
+	})
+	if nr > 0 {
+		if nr > 1 || db.Table != "" || db.Column != "" || *rpc != "" || o.Func != "" || o.File != "" || o.Line != 0 || o.Root != -1 {
+			return fmt.Errorf("Redis 反查只能指定一种查询目标")
+		}
+		redis.Access = db.Access
+		g, err = analysis.RedisCallers(flags.Args(), redis)
+	} else if db.Table != "" || db.Column != "" || db.Access != "" {
 		if *rpc != "" || o.Func != "" || o.File != "" || o.Line != 0 || o.Root != -1 {
 			return fmt.Errorf("表反查不能与函数或 gRPC 参数混用")
 		}
@@ -197,6 +213,12 @@ func callers(args []string, w io.Writer) error {
 		return json.NewEncoder(w).Encode(g)
 	}
 	target := g.RPC
+	if g.Redis != nil {
+		target = "Redis Key " + redis.Key
+		if redis.Prefix != "" {
+			target = "Redis 前缀 " + redis.Prefix
+		}
+	}
 	if g.Database != nil {
 		target = db.Table
 		if db.Column != "" {
@@ -207,6 +229,9 @@ func callers(args []string, w io.Writer) error {
 		target = fmt.Sprintf("%s [%d] %s:%d", n.Name, n.Root, n.Path, n.Line)
 	}
 	fmt.Fprintf(w, "%s · 命中 %d / %d 个 HTTP API · %d 个入口未解析 · %d 处调用未解析\n", target, g.MatchedAPIs, g.TotalAPIs, g.MissingEntries, g.Gaps)
+	if g.UnknownKeys > 0 {
+		fmt.Fprintf(w, "另有 %d 处 Redis 键无法静态确定，未计入结果\n", g.UnknownKeys)
+	}
 	for _, warning := range g.Warnings {
 		fmt.Fprintln(w, warning)
 	}
@@ -244,6 +269,26 @@ func callers(args []string, w io.Writer) error {
 					label += " (服务实现未解析)"
 				}
 				fmt.Fprintf(w, "    ↓ L%d %s\n", e.Line, label)
+			}
+		}
+		if a := p.Redis; a != nil {
+			mode := "读取"
+			if a.Write {
+				mode = "写入"
+				if a.Read {
+					mode = "读写"
+				}
+			}
+			if p.Candidate {
+				mode += "（候选）"
+			}
+			fmt.Fprintf(w, "    ↓ Redis %s · %s · %s [%d] %s:%d\n    过期策略 · %s", mode, a.Operation, a.Key, a.Site.Root, a.Site.Path, a.Site.Line, a.Expiry)
+			if a.TTL != "" {
+				fmt.Fprintf(w, "（%s）", a.TTL)
+			}
+			fmt.Fprintln(w)
+			for _, n := range a.Clients {
+				fmt.Fprintf(w, "    客户端实现参考 · %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
 			}
 		}
 	}

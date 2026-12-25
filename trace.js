@@ -77,6 +77,7 @@ export async function openTrace(entry) {
 function resourceReport(r) {
   return `<div class="dbReport"><strong>${esc(r.System)} · ${esc(r.Operation)}</strong>
  ${r.Key ? `<p>键或路径　${esc(r.Key)}</p>` : ""}
+ ${r.System === "Redis" && r.Key && (!r.Dynamic || r.Prefix) ? `<button data-redis-reverse>按 Redis ${r.Dynamic ? "前缀" : "Key"} 反查 API</button>` : ""}
  ${r.TTL ? `<p>过期参数　${esc(r.TTL)}</p>` : ""}
  <details><summary>查看访问路径</summary><ol>${r.Path.map((p) => `<li>${esc(p)}</li>`).join("")}</ol></details>
  <small>${esc(r.Site.Path)} · L${r.Site.Line}</small></div>`;
@@ -345,6 +346,14 @@ function render(g) {
          <small>${links.length ? "接下来" : "当前路径结束"}</small>
          ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
             );
+            const reverse = panel.querySelector("[data-redis-reverse]");
+            if (reverse)
+              reverse.onclick = () =>
+                openCallers(
+                  item.Resource.Dynamic
+                    ? { redisPrefix: item.Resource.Prefix }
+                    : { redisKey: item.Resource.Key },
+                );
             for (const btn of panel.querySelectorAll("[data-db-reverse]"))
               btn.onclick = () =>
                 openCallers({
