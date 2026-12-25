@@ -70,3 +70,39 @@ func TestCachedRPC(t *testing.T) {
 		t.Fatal(err, g)
 	}
 }
+
+func TestCacheVersionPerCaller(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	t.Setenv("GOMODCACHE", cache)
+	for _, v := range []string{"v1.0.0", "v1.1.0"} {
+		writeFixture(t, filepath.Join(cache, "example.org/rpc@"+v), map[string]string{
+			"go.mod": "module example.org/rpc\nrequire google.golang.org/grpc v1.60.0\n",
+			"rpc.pb.go": `package rpc
+ import "google.golang.org/grpc"
+ var desc=grpc.ServiceDesc{}
+ func Work(){}`})
+	}
+	for i, v := range []string{"v1.0.0", "v1.1.0", "v1.2.0"} {
+		id := string(rune('A' + i))
+		writeFixture(t, filepath.Join(root, id), map[string]string{
+			"go.mod":  "module example.org/" + id + "\nrequire example.org/rpc " + v + "\n",
+			"main.go": "package app\nimport \"example.org/rpc\"\nfunc Entry" + id + "(){rpc.Work()}",
+		})
+	}
+	for i, v := range []string{"v1.0.0", "v1.1.0", "v1.2.0"} {
+		g, err := Trace([]string{root}, TraceOptions{Root: -1, Depth: 4, Func: "Entry" + string(rune('A'+i))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			if len(g.Nodes) != 1 {
+				t.Fatal(g)
+			}
+			continue
+		}
+		if len(g.Nodes) != 2 || !strings.HasSuffix(g.Roots[g.Nodes[1].Root], "@"+v) {
+			t.Fatal(g)
+		}
+	}
+}

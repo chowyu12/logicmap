@@ -211,3 +211,120 @@ body:has(#trace:not(:empty)) #project {
   background: #fffaef;
   border-radius: 7px;
 }
+#steps:has(.logicPanel) {
+  padding: 18px;
+}
+.logicPanel {
+  overflow-wrap: anywhere;
+}
+.logicIntro {
+  padding: 4px 3px 14px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.logicIntro button {
+  color: var(--blue);
+  font-size: 13px;
+  padding-left: 0;
+}
+.ruleCard {
+  border: 1px solid #dbe3ee;
+  background: white;
+  border-radius: 13px;
+  overflow: hidden;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 6px #1b3e7406;
+}
+.ruleHead {
+  padding: 14px 16px;
+  background: #f0f5ff;
+  color: #193d84;
+  line-height: 1.5;
+}
+.ruleCard > small {
+  padding: 5px 14px 12px;
+}
+#trace .rule {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 56px minmax(0, 1fr) 37px;
+  align-items: baseline;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.65;
+  padding: 11px 12px 11px calc(12px + min(4, var(--level)) * 16px);
+  border-radius: 0;
+  border-top: 1px solid #eef2f7;
+  font-size: 13px;
+  color: #293b56;
+}
+.rule span {
+  background: #eff3f9;
+  color: #546784;
+  padding: 2px 4px;
+  border-radius: 5px;
+  font-size: 12px;
+  text-align: center;
+}
+.rule.check span {
+  color: #6745b8;
+  background: #f1ecff;
+}
+.rule.count span {
+  color: #2459ab;
+  background: #eaf3ff;
+}
+.rule.result span,
+.rule b {
+  color: #0b7358;
+  background: #e3f8f0;
+}
+.rule b {
+  display: block;
+  padding: 4px 8px;
+  margin-top: 5px;
+  border-radius: 5px;
+  font-weight: 500;
+}
+.rule code {
+  text-align: right;
+  font-size: 11px;
+  color: #657e9f;
+}
+#evidence pre {
+  position: relative;
+}
+#evidence [data-source] {
+  margin: 8px 0;
+}
+#trace .conditionRow {
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr) auto 35px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  width: 100%;
+  border-radius: 0;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  color: #203858;
+  font-size: 13px;
+}
+.conditionRow span {
+  border-radius: 50%;
+  background: #ecf1ff;
+  text-align: center;
+  color: #3359cb;
+}
+.conditionRow b {
+  background: #e3f8f0;
+  color: #097455;
+  border-radius: 5px;
+  padding: 3px 7px;
+  max-width: 160px;
+}
+.conditionRow code {
+  font-size: 11px;
+  color: #657e9f;
+}

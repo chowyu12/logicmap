@@ -87,8 +87,8 @@ func (r *resolver) discover() {
 					for _, t := range values {
 						for _, v := range r.concrete(t) {
 							reg := registration{v, f.loc(call, name)}
-							if !slices.Contains(r.bindings[s.wire], reg) {
-								r.bindings[s.wire] = append(r.bindings[s.wire], reg)
+							if !slices.Contains(r.bindings[s.loc], reg) {
+								r.bindings[s.loc] = append(r.bindings[s.loc], reg)
 							}
 						}
 					}

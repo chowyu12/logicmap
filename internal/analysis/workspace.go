@@ -134,7 +134,7 @@ func functionName(fn *ast.FuncDecl, text func(ast.Node) string) string {
 
 func Index(paths []string) (Workspace, error) { return index(paths, nil) }
 
-type sourceVisitor func(root, repo int, path, pkg string, src []byte, file *ast.File)
+type sourceVisitor func(root, repo int, path, pkg string, src []byte, file *ast.File) *unit
 
 func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 	w := Workspace{Version: 1}
@@ -236,14 +236,15 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 				packages[pkg][id] = true
 			}
 			api.goFile(ri, id, rel, module, pkg, fs, f)
+			var u *unit
 			if visitSource != nil {
-				visitSource(ri, id, rel, pkg, b, f)
+				u = visitSource(ri, id, rel, pkg, b, f)
 			}
 			for _, imp := range f.Imports {
 				if path, e := strconv.Unquote(imp.Path.Value); e == nil {
 					imports[id][path] = true
 					if visitSource != nil {
-						cache.use(s.modRoot, path)
+						cache.use(s.modRoot, path, u)
 					}
 				}
 			}

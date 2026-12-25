@@ -14,6 +14,7 @@ import (
 func trace(args []string, w io.Writer) error {
 	flags := flag.NewFlagSet("trace", flag.ContinueOnError)
 	var o analysis.TraceOptions
+	flags.BoolVar(&o.Logic, "logic", false, "整理实现逻辑")
 	flags.BoolVar(&o.CacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
 	flags.StringVar(&o.Func, "func", "", "入口函数或方法")
 	flags.StringVar(&o.File, "file", "", "入口文件相对根目录的路径")
@@ -47,6 +48,19 @@ func writeGraph(w io.Writer, g analysis.CallGraph, jsonMode bool, rpc string) er
 	}
 	if rpc != "" {
 		return writePaths(w, g, rpc)
+	}
+	if len(g.Logic) > 0 {
+		for _, id := range g.Overview {
+			n := g.Nodes[id]
+			fmt.Fprintf(w, "\n%s · [%d] %s:%d %s\n", n.Name, n.Root, n.Path, n.Line, g.Logic[id].Purpose)
+			for _, s := range g.Logic[id].Steps {
+				fmt.Fprintf(w, "%sL%d %s  %s\n", strings.Repeat("  ", s.Depth), s.Line, s.Kind, s.Text)
+			}
+		}
+		if g.Truncated {
+			fmt.Fprintln(w, "已达到深度或节点上限")
+		}
+		return nil
 	}
 	for i, n := range g.Nodes {
 		fmt.Fprintf(w, "#%d [%d] %s:%d %s\n", i, n.Root, n.Path, n.Line, n.Name)

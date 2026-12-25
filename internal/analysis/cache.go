@@ -21,21 +21,21 @@ import (
 type cachePlan struct {
 	modules  map[string]*modfile.File
 	local    map[string]bool
-	versions map[string]string
+	versions map[string]bool
 }
 
 func (p *cachePlan) add(dir string, data []byte) {
 	if p.modules == nil {
 		p.modules = map[string]*modfile.File{}
 		p.local = map[string]bool{}
-		p.versions = map[string]string{}
+		p.versions = map[string]bool{}
 	}
 	p.local[modfile.ModulePath(data)] = true
 	if m, err := modfile.Parse("go.mod", data, nil); err == nil {
 		p.modules[dir] = m
 	}
 }
-func (p *cachePlan) use(dir, imp string) {
+func (p *cachePlan) use(dir, imp string, u *unit) {
 	m := p.modules[dir]
 	if m == nil {
 		return
@@ -50,16 +50,18 @@ func (p *cachePlan) use(dir, imp string) {
 	if best.Path == "" {
 		return
 	}
+	if u.requires == nil {
+		u.requires = map[string]string{}
+	}
+	u.requires[imp] = ""
 	for _, rep := range m.Replace {
 		if rep.Old.Path == best.Path && (rep.Old.Version == "" || rep.Old.Version == best.Version) {
-			p.versions[best.Path] = ""
 			return
 		}
 	}
-	if prev, ok := p.versions[best.Path]; ok && prev != best.Version {
-		best.Version = ""
-	}
-	p.versions[best.Path] = best.Version
+	key := best.Path + "@" + best.Version
+	p.versions[key] = true
+	u.requires[imp] = key
 }
 
 func moduleCache() string {
@@ -111,8 +113,8 @@ func (p *cachePlan) load(w *Workspace, visit sourceVisitor) {
 	if err != nil || !filepath.IsAbs(base) {
 		return
 	}
-	for _, name := range slices.Sorted(maps.Keys(p.versions)) {
-		version := p.versions[name]
+	for _, key := range slices.Sorted(maps.Keys(p.versions)) {
+		name, version, _ := strings.Cut(key, "@")
 		if p.local[name] || version == "" {
 			continue
 		}
@@ -140,7 +142,7 @@ func (p *cachePlan) load(w *Workspace, visit sourceVisitor) {
 				warn(rel + " 解析失败")
 				return nil
 			}
-			visit(root, repo, rel, path.Join(name, path.Dir(rel)), data, f)
+			visit(root, repo, rel, path.Join(name, path.Dir(rel)), data, f).cacheKey = key
 			return nil
 		}, warn)
 		if err != nil {

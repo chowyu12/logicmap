@@ -13,6 +13,7 @@ import (
 )
 
 type TraceOptions struct {
+	Logic             bool
 	CacheSource       bool
 	HTTPMethod, URL   string
 	Repo              int
@@ -36,8 +37,10 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
-	CacheSource  map[int]string `json:",omitempty"`
-	API          *API           `json:",omitempty"`
+	Logic        []Implementation `json:",omitempty"`
+	Overview     []int            `json:",omitempty"`
+	CacheSource  map[int]string   `json:",omitempty"`
+	API          *API             `json:",omitempty"`
 	Version      int
 	Roots        []string
 	Repositories []Repository
@@ -48,6 +51,8 @@ type CallGraph struct {
 	Truncated    bool
 }
 type unit struct {
+	cacheKey        string
+	requires        map[string]string
 	root, repo      int
 	name            string
 	files           []*source
@@ -95,7 +100,7 @@ type resolver struct {
 	special  []*source
 	entries  []*source
 	services map[named]service
-	bindings map[string][]registration
+	bindings map[Location][]registration
 	config   TraceOptions
 }
 
@@ -106,7 +111,7 @@ func (f *source) loc(n ast.Node, name string) Location {
 func (f *source) text(n ast.Node) string {
 	return string(f.data[f.set.PositionFor(n.Pos(), false).Offset:f.set.PositionFor(n.End(), false).Offset])
 }
-func (r *resolver) collect(root, repo int, rel, pkg string, data []byte, file *ast.File) {
+func (r *resolver) collect(root, repo int, rel, pkg string, data []byte, file *ast.File) *unit {
 	key := fmt.Sprintf("%d/%s:%s", root, path.Dir(rel), file.Name.Name)
 	u := r.dirs[key]
 	if u == nil {
@@ -130,6 +135,7 @@ func (r *resolver) collect(root, repo int, rel, pkg string, data []byte, file *a
 			}
 		}
 	}
+	return u
 }
 func bare(e ast.Expr) ast.Expr {
 	for {
@@ -175,7 +181,11 @@ func (r *resolver) load(u *unit) {
 	u.factories = map[string][]*method{}
 	for _, f := range u.files {
 		f.set = token.NewFileSet()
-		f.tree, _ = parser.ParseFile(f.set, f.path, f.data, parser.SkipObjectResolution)
+		mode := parser.SkipObjectResolution
+		if r.config.Logic {
+			mode |= parser.ParseComments
+		}
+		f.tree, _ = parser.ParseFile(f.set, f.path, f.data, mode)
 		f.imports = map[string]string{}
 		for _, im := range f.tree.Imports {
 			p := lit(im.Path)
@@ -276,12 +286,20 @@ func implementationType(expr ast.Expr) ast.Expr {
 
 func (r *resolver) imports(f *source, id string) []*unit {
 	targets := r.packages[f.imports[id]]
+	want, declared := f.requires[f.imports[id]]
+	if !declared && len(targets) == 1 {
+		return targets
+	}
+	var matched []*unit
 	for _, p := range targets {
 		if p.repo == f.repo {
 			return []*unit{p}
 		}
+		if p.cacheKey == "" || p.cacheKey == want {
+			matched = append(matched, p)
+		}
 	}
-	return targets
+	return matched
 }
 func (r *resolver) types(f *source, e ast.Expr, depth int) []named {
 	if depth > 16 {
@@ -471,7 +489,7 @@ func (r *resolver) concrete(t named) []named {
 }
 
 func newResolver(o TraceOptions) *resolver {
-	return &resolver{dirs: map[string]*unit{}, packages: map[string][]*unit{}, services: map[named]service{}, bindings: map[string][]registration{}, config: o}
+	return &resolver{dirs: map[string]*unit{}, packages: map[string][]*unit{}, services: map[named]service{}, bindings: map[Location][]registration{}, config: o}
 }
 func (r *resolver) matches(o TraceOptions) []*method {
 	var entries []*method
@@ -533,6 +551,9 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	graph.Nodes = append(graph.Nodes, entries[0].loc)
 	for i := 0; i < len(queue); i++ {
 		m := queue[i]
+		if o.Logic {
+			graph.Logic = append(graph.Logic, readLogic(m))
+		}
 		if o.CacheSource && ws.Repositories[m.loc.Repo].Cached {
 			if graph.CacheSource == nil {
 				graph.CacheSource = map[int]string{}
@@ -565,6 +586,9 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 			graph.Edges = append(graph.Edges, e)
 		}, func(line int, name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) })
 	}
+	if o.Logic {
+		graph.overview()
+	}
 	return graph, nil
 }
 
@@ -594,7 +618,7 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 							break
 						}
 					}
-					regs := r.bindings[svc.wire]
+					regs := r.bindings[svc.loc]
 					if len(regs) == 0 {
 						connect(nil, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Candidate: len(receivers) > 1})
 						gap(rpc, "未找到可解析的服务注册")

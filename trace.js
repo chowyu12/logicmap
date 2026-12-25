@@ -65,7 +65,78 @@ function render(g) {
   edges.forEach((e, i) => children[e.From].push(i));
   const gapsByNode = nodes.map(() => []);
   for (const gap of g.Gaps || []) gapsByNode[gap.From].push(gap);
-  let tree = true;
+  let view = "logic";
+  let overview = true;
+  function logicPanel(idx) {
+    const ids = overview ? [...g.Overview] : [idx];
+    if (!overview)
+      for (const i of children[idx]) {
+        const e = edges[i];
+        if (g.Logic[e.To].Decisions && !ids.includes(e.To)) ids.push(e.To);
+      }
+    ids.sort(
+      (a, b) => Number(!!g.Logic[b].Decisions) - Number(!!g.Logic[a].Decisions),
+    );
+    const desc = g.API?.Description?.split("\n")[0];
+    const counts = ids.flatMap((id) =>
+      (g.Logic[id].Steps || []).flatMap((s, i, steps) => {
+        if (s.Kind !== "统计" || i === 0) return [];
+        const guard = steps[i - 1];
+        if (guard.Kind !== "如果" || guard.Depth !== 0 || s.Depth !== 1)
+          return [];
+        return [
+          `<button class="rule count" data-proof="${id}" data-line="${s.Line}" style="--level:0"><span>统计</span><div>当 ${esc(guard.Text)} 成立时，${esc(s.Text)}</div><code>L${s.Line}</code></button>`,
+        ];
+      }),
+    );
+    q("#steps").innerHTML = `<div class="logicPanel">
+      <div class="logicIntro"><b>${esc(overview ? desc || g.API?.Path || nodes[0].Name : nodes[idx].Name)}</b>
+      <small>${overview ? "按源码整理的关键步骤 · 点击行号核对实现" : "当前函数 · 缩进表示进入分支"}</small>
+      ${!overview ? "<button data-summary>← 接口逻辑总览</button>" : ""}</div>
+      ${counts.length ? `<div class="ruleCard">${counts.join("")}</div>` : ""}
+      ${ids
+        .map((id) => {
+          const impl = g.Logic[id],
+            n = nodes[id];
+          if (impl.Decisions && (overview || id !== idx)) {
+            const title = n.Name.split(".").at(-1);
+            return `<div class="ruleCard"><div class="ruleHead"><b>${esc(impl.Purpose || title)} · 判定顺序</b><small>按顺序判断，命中即返回 · ${esc(repo(n))}</small></div>
+      ${impl.Decisions.map((r, k) => `<button class="conditionRow" data-proof="${id}" data-line="${r.Line}"><span>${k + 1}</span><div>${esc(r.Kind)}</div><b>返回 ${esc(r.Text)}</b><code>L${r.Line}</code></button>`).join("")}</div>`;
+          }
+          const steps = impl.Steps || [];
+          const visible = steps.filter((s) => s.Kind !== "日志");
+          const rows = [];
+          for (let i = 0; i < visible.length; i++) {
+            const s = visible[i],
+              next = visible[i + 1];
+            let answer = "";
+            if (
+              s.Kind === "如果" &&
+              next?.Depth === s.Depth + 1 &&
+              next.Kind.endsWith("返回")
+            ) {
+              answer = next.Text;
+              i++;
+            }
+            const kind = s.Kind.endsWith("返回")
+              ? "result"
+              : s.Kind === "如果"
+                ? "check"
+                : s.Kind === "统计" || s.Kind === "循环"
+                  ? "count"
+                  : "";
+            rows.push(
+              `<button data-proof="${id}" data-line="${s.Line}" class="rule ${kind}" style="--level:${s.Depth}"><span>${esc(s.Kind)}</span><div>${esc(s.Text)}${answer ? `<b>返回 ${esc(answer)}</b>` : ""}</div><code>L${s.Line}</code></button>`,
+            );
+          }
+          return `<div class="ruleCard"><div class="ruleHead"><b>${esc(impl.Purpose || n.Name)}</b><small>${esc(repo(n))} · ${esc(n.Path.split("/").at(-1))} · L${n.Line}</small></div>
+        ${rows.join("") || "<small>没有可整理的非日志语句</small>"}
+        ${steps.length > visible.length ? `<small>略去 ${steps.length - visible.length} 条日志，源码中可查看</small>` : ""}</div>`;
+        })
+        .join("")}</div>`;
+    q("#steps").scrollTop = 0;
+  }
+
   function branch(i = -1) {
     const e = edges[i],
       id = e?.To ?? 0,
@@ -123,7 +194,7 @@ function render(g) {
     all = !rpc.length;
   layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
- <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small>静态分析 · 候选需核实</small></div><div id="steps"></div></div>
+ <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small>静态推断</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
   function menu() {
     const term = q("input").value.trim().toLowerCase();
@@ -141,7 +212,7 @@ function render(g) {
         .join("") ||
       "<p>没有匹配的调用。可切换到全部调用，或查看未解析项。</p>";
   }
-  function goto(e) {
+  function goto(e, preserve = false) {
     trail = [];
     if (e) {
       trail.push(e);
@@ -153,14 +224,16 @@ function render(g) {
       }
     }
     active = trail.length;
-    draw(true);
+    draw(true, preserve);
     menu();
   }
-  function draw(bottom) {
+  function draw(bottom, preserve = false) {
     const path = [0, ...trail.map((e) => e.To)];
-    q('[data-view="tree"]').classList.toggle("active", tree);
-    q('[data-view="path"]').classList.toggle("active", !tree);
-    if (tree) showTree(bottom);
+    for (const el of layer.querySelectorAll("[data-view]"))
+      el.classList.toggle("active", el.dataset.view === view);
+    if (view === "logic") {
+      if (!preserve) logicPanel(path[active]);
+    } else if (view === "tree") showTree(bottom);
     else {
       q("#steps").innerHTML =
         start +
@@ -189,7 +262,7 @@ function render(g) {
     const next = edges.filter((e) => e.From === idx);
     const gaps = gapsByNode[idx];
     q("#evidence").innerHTML =
-      `<h3>${esc(n.Name)}</h3><small>${where(n)}</small><button class="primary" data-source>查看函数源码</button><button data-reverse>按函数反查 API</button><pre hidden></pre>
+      `<h3>${esc(n.Name)}</h3><small>${where(n)}</small>${view !== "logic" || overview ? '<button data-logic class="primary">查看实现逻辑</button>' : ""}<button data-source>查看函数源码</button><button data-reverse>按函数反查 API</button><pre hidden></pre>
  ${edge?.RPC ? '<div class="contract"><b>' + esc(edge.RPC) + "</b><button data-rpc>按 gRPC 反查 API</button>" + proof("生成客户端", edge.Client) + proof("服务描述", edge.Descriptor) + proof("服务注册", edge.Registration) + "</div>" : ""}
  <h4>下游调用 · ${next.length}</h4>
  ${next.map((e) => `<button class="next" data-next="${edges.indexOf(e)}">L${e.Line} → ${esc(e.RPC || nodes[e.To].Name)}${e.Candidate ? "（候选）" : ""}</button>`).join("")}
@@ -241,12 +314,41 @@ function render(g) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("summary" in d || "logic" in d) {
+      view = "logic";
+      overview = "summary" in d;
+      if (overview) goto();
+      else draw(true);
+      return;
+    }
+    if (d.proof !== undefined) {
+      const pos = q("#steps").scrollTop;
+
+      goto(parents.get(+d.proof), true);
+      q("#steps").scrollTop = pos;
+      const pre = q("#evidence pre");
+      Promise.resolve(q("[data-source]").onclick()).then(() => {
+        if (!pre.isConnected) return;
+        const lines = pre.textContent.split("\n");
+        pre.innerHTML = lines
+          .map((s) =>
+            s.startsWith(d.line + "  ")
+              ? "<mark>" + esc(s) + "</mark>"
+              : esc(s),
+          )
+          .join("\n");
+        const mark = pre.querySelector("mark");
+        if (mark) pre.scrollTop = mark.offsetTop - pre.clientHeight / 3;
+      });
+      return;
+    }
     if (d.view) {
       if (d.view === "path" && active < trail.length) {
         trail = trail.slice(0, active);
         menu();
       }
-      tree = d.view === "tree";
+      view = d.view;
+      overview = active === 0;
       draw(true);
       return;
     }
@@ -266,16 +368,19 @@ function render(g) {
       menu();
     }
     if (d.edge !== undefined) {
-      tree = false;
+      view = "path";
       goto(edges[d.edge]);
     }
     if (d.step !== undefined) {
       active = +d.step;
       draw(false);
     }
-    if (d.gap !== undefined) goto(parents.get(+d.gap));
+    if (d.gap !== undefined) {
+      view = "path";
+      goto(parents.get(+d.gap));
+    }
     if (d.next !== undefined) {
-      tree = false;
+      view = "path";
       const next = edges[d.next];
       trail = trail.slice(0, active);
       trail.push(next);
