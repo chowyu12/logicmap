@@ -80,21 +80,26 @@ export async function openTrace(entry, fetchDeps = false) {
     }
   }
 }
+function httpEvidence(http) {
+  if (!http) return "";
+  return `<div class="dbReport"><strong>${esc(http.Service || "HTTP")} · ${esc(http.Handler || "未定位")}</strong><p>${esc(http.Note)}</p>${http.Steps?.length ? `<details><summary>实现依据 · ${http.Steps.length} 处</summary><ul>${http.Steps.map((s) => `<li>${esc(s.Name)}<br>${esc(s.Path)} · L${s.Line}</li>`).join("")}</ul></details>` : ""}</div>`;
+}
 function resourceReport(r) {
   return `<div class="dbReport"><strong>${esc(r.System)} · ${esc(r.Operation)}</strong>
+ ${httpEvidence(r.HTTP)}
  ${r.Key ? `<p>键或路径　${esc(r.Key)}</p>` : ""}
  ${r.System === "Redis" && r.Key && (!r.Dynamic || r.Prefix) ? `<button data-redis-reverse>按 Redis ${r.Dynamic ? "前缀" : "Key"} 反查 API</button>` : ""}
  ${r.TTL ? `<p>过期参数　${esc(r.TTL)}</p>` : ""}
  <details><summary>查看访问路径</summary><ol>${r.Path.map((p) => `<li>${esc(p)}</li>`).join("")}</ol></details>
  <small>${esc(r.Site.Path)} · L${r.Site.Line}</small></div>`;
 }
-function databaseReport(db) {
+function databaseReport(db, reverse = true) {
   const group = (title, values) =>
     values?.length
       ? `<details><summary>${title} · ${values.length}</summary><ul>${values.map((v) => `<li>${esc(v)}</li>`).join("")}</ul></details>`
       : "";
   return `<div class="dbReport">
-   ${db.Tables.map((name, i) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
+   ${(reverse ? db.Tables : []).map((name) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
    ${db.Operation ? `<strong>${esc([db.Engine, db.Operation].filter(Boolean).join(" "))}</strong>` : ""}
  ${group("写入列", db.Writes)}
  ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
@@ -146,7 +151,9 @@ function render(g, entry) {
   );
   let flow =
       g.ServiceFlow &&
-      (services.size > 2 || g.ServiceFlow.Nodes.some((n) => n.Kind === "并发"))
+      (services.size > 2 ||
+        g.ServiceFlow.Nodes.some((n) => n.HTTP) ||
+        g.ServiceFlow.Nodes.some((n) => n.Kind === "并发"))
         ? g.ServiceFlow
         : g.StageFlow
           ? stageView(g)
@@ -291,7 +298,7 @@ function render(g, entry) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}<button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.ServiceFlow?.Nodes.some((n) => n.HTTP) ? " · " + g.ServiceFlow.Nodes.filter((n) => n.HTTP).length + " 条 HTTP 候选" : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}<button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -374,19 +381,24 @@ function render(g, entry) {
           },
           (item, links, focus, expand) => {
             selectedStep = item.ID;
-            goto(parents.get(item.Function), true);
+            if (!item.HTTP) goto(parents.get(item.Function), true);
+            else {
+              q("#evidence").replaceChildren();
+              q("#evidence").scrollTop = 0;
+            }
             const panel = q("#evidence");
             panel.insertAdjacentHTML(
               "afterbegin",
-              `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>${item.ServiceLane ? `<small>${esc(item.ServiceLane)}${item.Callee ? " → " + esc(item.Callee) + " · " + esc(item.RPC) : ""}</small>` : ""}
-         ${(item.Accesses || []).map((a) => `<details open><summary>${esc(a.Text)} · L${a.Line}</summary>${a.Database ? databaseReport(a.Database) : resourceReport(a.Resource)}</details>`).join("")}
+              `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>${item.ServiceLane ? `<small>${esc(item.ServiceLane)}${item.Callee ? " → " + esc(item.Callee) + " · " + esc(item.RPC || item.Text) : ""}</small>` : ""}
+         ${httpEvidence(item.HTTP)}
+ ${(item.Accesses || []).map((a) => `<details ${item.HTTP ? "" : "open"}><summary>${esc(a.Text)} · L${a.Line}</summary>${a.Database ? databaseReport(a.Database, !item.HTTP) : resourceReport(a.Resource)}</details>`).join("")}
  ${item.Boundary ? `<small>仅定位到客户端调用，未核实传输协议和下游实现。<br>接收者 · ${esc(item.Boundary.Receiver)}<br>声明依赖 · ${esc(item.Boundary.Module)}</small>` : ""}
  ${item.VersionNote ? `<small>${esc(item.VersionNote)}</small>` : ""}
  ${item.Resource ? resourceReport(item.Resource) : item.Database ? databaseReport(item.Database) : ""}
  ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
          ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
          <small>${item.Kind === "并发" ? "按启动位置查看任务" : links.length ? "接下来" : "当前路径结束"}</small>
-         ${links.map((e) => (e.Task ? `<button data-jump="${e.To}">${esc(e.Label)} · ${esc(e.Task)}</button>` : `<button data-jump="${e.To}">${esc([e.Label, e.Transfer === "call" ? "gRPC 调用" : e.Transfer === "return" ? "返回 " + flow.Nodes[e.To - 1].ServiceLane : ""].filter(Boolean).join(" · ") || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`)).join("")}</div>`,
+         ${links.map((e) => (e.Task ? `<button data-jump="${e.To}">${esc(e.Label)} · ${esc(e.Task)}</button>` : `<button data-jump="${e.To}">${esc([e.Label, e.Transfer === "call" ? (item.Kind === "HTTP" ? "HTTP 调用" : "gRPC 调用") : e.Transfer === "return" ? "返回 " + flow.Nodes[e.To - 1].ServiceLane : ""].filter(Boolean).join(" · ") || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`)).join("")}</div>`,
             );
             const reverse = panel.querySelector("[data-redis-reverse]");
             if (reverse)
@@ -414,6 +426,7 @@ function render(g, entry) {
               button.onclick = () => showFlow(g.Flow, +button.dataset.detail);
             for (const button of panel.querySelectorAll("[data-jump]"))
               button.onclick = () => focus(+button.dataset.jump);
+            if (item.HTTP) return;
             panel.querySelector("[data-source]").textContent = "查看对应源码";
             const src = panel.querySelector("[data-source]"),
               load = src.onclick;

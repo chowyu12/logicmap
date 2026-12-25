@@ -21,6 +21,7 @@ type BusinessFlow struct {
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
 type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
+	HTTP                        *HTTPResolution `json:",omitempty"`
 	Accesses                    []FlowNode      `json:",omitempty"`
 	Boundary                    *ClientBoundary `json:",omitempty"`
 	VersionNote                 string          `json:",omitempty"`
@@ -131,6 +132,7 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 	}
 	b.discoverQueries(mark)
 	b.discoverResources(mark)
+	b.resolveHTTP()
 	g.ServiceFlow = b.serviceProjection(incoming)
 	// Preserve the ordinary Go calls between an HTTP handler and each RPC.
 	for i := 0; i < len(queue); i++ {
@@ -704,7 +706,7 @@ func (f *BusinessFlow) markTransfers() {
 		if a.ServiceLane == "" || b.ServiceLane == "" || a.ServiceLane == b.ServiceLane {
 			continue
 		}
-		if a.RPC != "" && a.Callee == b.ServiceLane {
+		if (a.RPC != "" || a.Kind == "HTTP") && a.Callee == b.ServiceLane {
 			f.Edges[i].Transfer = "call"
 		} else {
 			f.Edges[i].Transfer = "return"

@@ -227,7 +227,7 @@ func indexScope(paths []string, visitSource sourceVisitor, target *TraceOptions)
 			if s.modRoot != "" {
 				module = relative(root, s.modRoot)
 			}
-			routes := target == nil || target.HTTPMethod != "" && (target.Repo < 0 || target.Repo == id)
+			routes := target == nil || target.Logic || target.HTTPMethod != "" && (target.Repo < 0 || target.Repo == id)
 			if filepath.Ext(p) == ".api" {
 				if !routes {
 					return nil

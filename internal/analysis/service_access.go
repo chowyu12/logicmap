@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -48,14 +49,42 @@ func (b *flowBuilder) httpWrapper(i int, c *ast.CallExpr) *Resource {
 			})
 			if verb != "" {
 				m := b.methods[i]
-				key := httpPath(redisScope{m: m, r: b.resolver}, arg, 0)
+				scope := redisScope{m: m, r: b.resolver}
+				key := httpPath(scope, arg, 0)
 				if key != "" {
-					return &Resource{System: "HTTP", Operation: verb, Key: key, Site: m.src.loc(c, shortName(c.Fun))}
+					return &Resource{System: "HTTP", Operation: verb, Key: key, BaseKey: httpBaseKey(scope, arg), Site: m.src.loc(c, shortName(c.Fun))}
 				}
 			}
 		}
 	}
 	return nil
+}
+
+var baseKeyName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,95}$`)
+
+// Only expose the index used to select a base URL, never the configured value.
+func httpBaseKey(s redisScope, e ast.Expr) string {
+	indexed := false
+	for depth := 0; depth < 12 && e != nil; depth++ {
+		switch x := e.(type) {
+		case *ast.BinaryExpr:
+			if indexed || x.Op != token.ADD {
+				return ""
+			}
+			e = x.X
+		case *ast.IndexExpr:
+			indexed = true
+			e = x.Index
+		case *ast.BasicLit:
+			if name := lit(e); indexed && baseKeyName.MatchString(name) {
+				return name
+			}
+			return ""
+		default:
+			s, e = s.resolve(e)
+		}
+	}
+	return ""
 }
 
 // Keep only the path. Never display URL credentials, query parameters or headers.
@@ -64,7 +93,11 @@ func httpPath(s redisScope, e ast.Expr, depth int) string {
 		return ""
 	}
 	if x, ok := e.(*ast.BinaryExpr); ok && x.Op == token.ADD {
-		return httpPath(s, x.Y, depth+1)
+		right := httpPath(s, x.Y, depth+1)
+		if right == "" {
+			return ""
+		}
+		return httpPath(s, x.X, depth+1) + right
 	}
 	if text := lit(e); text != "" {
 		u, err := url.Parse(text)

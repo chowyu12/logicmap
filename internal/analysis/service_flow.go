@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +25,11 @@ func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
 		if !relevant[i] {
 			queue = append(queue, i)
 			relevant[i] = true
+		}
+	}
+	for site, r := range b.resources {
+		if r.HTTP != nil && r.HTTP.Handler != "" {
+			mark(site.id)
 		}
 	}
 	for i, m := range b.methods {
@@ -78,6 +84,20 @@ func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
 			w.Partial = true
 		}
 	}
+	// Keep the call in its own lane when it has been projected. Retain
+	// unmatched and budget-limited access evidence on the RPC receiver.
+	projected := map[site]bool{}
+	for _, n := range w.Nodes {
+		if n.Kind == "HTTP" {
+			projected[site{n.Function, n.Line, n.Resource.summary()}] = true
+		}
+	}
+	for i := range w.Nodes {
+		n := &w.Nodes[i]
+		n.Accesses = slices.DeleteFunc(n.Accesses, func(a FlowNode) bool {
+			return a.Resource != nil && projected[site{a.Function, a.Line, a.Text}]
+		})
+	}
 	return &w.BusinessFlow
 }
 func (w *serviceWalk) add(i int, at ast.Node, kind, text string, next int) int {
@@ -117,6 +137,9 @@ func (w *serviceWalk) method(i, next int) int {
 }
 
 func (w *serviceWalk) invoke(i int, c *ast.CallExpr, next int) int {
+	if r := w.resources[dbSite{i, c.Lparen}]; r != nil && r.HTTP != nil && r.HTTP.Handler != "" {
+		return w.httpCall(i, c, r, next)
+	}
 	if client := w.resolver.boundaries[c]; client != nil {
 		mod, _, _ := strings.Cut(client.Module, "@")
 		id := w.add(i, c, "仅客户端", path.Base(mod)+" · "+client.Method, next)
@@ -223,6 +246,10 @@ func (w *serviceWalk) hasService(i int, node ast.Node) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
+			if r := w.resources[dbSite{i, call.Lparen}]; r != nil && r.HTTP != nil && r.HTTP.Handler != "" {
+				found = true
+				return false
+			}
 			if w.resolver.boundaries[call] != nil {
 				found = true
 				return false
@@ -556,6 +583,10 @@ func (w *serviceWalk) taskTargets(start, firstEdge int) ([]string, bool, bool) {
 				text += "（版本候选）"
 			}
 			names = append(names, text)
+		}
+		if n.Kind == "HTTP" && n.Callee != "" {
+			hasRPC = true
+			names = append(names, n.Callee+" · "+n.Text)
 		}
 		if n.Boundary != nil {
 			names = append(names, n.Text+"（仅客户端）")

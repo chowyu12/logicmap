@@ -1,0 +1,168 @@
+package analysis
+
+import (
+	"go/ast"
+	"path"
+	"slices"
+	"strings"
+)
+
+// HTTPResolution is separate from gRPC registrations. A matching path
+// identifies source candidates, not a deployed host.
+type HTTPResolution struct {
+	Service, Handler, Note string
+	Steps                  []Location
+	Queries                []DatabaseQuery
+}
+type httpIndex struct {
+	paths    []string
+	ws       Workspace
+	r        *resolver
+	php      *phpIndex
+	resolved map[string]*HTTPResolution
+	missing  []string
+}
+
+func (h *httpIndex) lookup(verb, route string) *HTTPResolution {
+	if route == "" {
+		return nil
+	}
+	key := verb + " " + route
+	if result, ok := h.resolved[key]; ok {
+		return result
+	}
+	if h.php == nil {
+		h.php = indexPHP(h.paths, h.ws)
+	}
+	options := h.php.routes(route)
+	var apis []API
+	for _, a := range h.ws.APIs {
+		if a.Method == verb && a.Path == route && a.Registration != nil {
+			apis = append(apis, a)
+		}
+	}
+	result := &HTTPResolution{Note: "未找到可核实的 HTTP 注册或控制器"}
+	switch {
+	case len(options)+len(apis) > 1:
+		result.Note = "路径有多个候选仓库，未合并数据库访问"
+	case len(apis) == 1:
+		result = h.goRoute(apis[0])
+	case len(options) == 1:
+		result = h.php.analyze(options[0], h)
+	}
+	h.resolved[key] = result
+	return result
+}
+
+func (h *httpIndex) goRoute(a API) *HTTPResolution {
+	result := &HTTPResolution{Note: "按 HTTP 方法和路径匹配，部署地址待核实"}
+	if a.Entry == nil {
+		result.Note = a.Issue
+		return result
+	}
+	r := *h.r
+	r.entries = nil
+	r.http = nil // bound nested traces; never follow network URLs
+	o := TraceOptions{HTTPMethod: a.Method, URL: a.Path, Repo: a.Repo, Root: -1, Logic: true, Depth: h.r.config.Depth}
+	g, err := traceIndexed(h.ws, &r, o, true)
+	if err != nil {
+		result.Note = err.Error()
+		return result
+	}
+	for _, key := range g.MissingModules {
+		if !slices.Contains(h.missing, key) {
+			h.missing = append(h.missing, key)
+		}
+	}
+	result.Handler = a.Entry.Name
+	result.Service = path.Base(h.ws.Repositories[a.Repo].Path)
+	if result.Service == "." {
+		result.Service = h.ws.Roots[a.Entry.Root]
+	}
+	result.Steps = []Location{*a.Registration, *a.Entry}
+	seen := map[string]bool{}
+	add := func(n FlowNode) {
+		if n.Database == nil {
+			return
+		}
+		q := *n.Database
+		key := strings.Join(q.Path, "/") + n.Text
+		if !seen[key] {
+			result.Queries = append(result.Queries, q)
+			seen[key] = true
+		}
+	}
+	for _, n := range g.Flow.Nodes {
+		add(n)
+	}
+	if g.ServiceFlow != nil {
+		for _, n := range g.ServiceFlow.Nodes {
+			for _, a := range n.Accesses {
+				add(a)
+			}
+		}
+	}
+	if g.Truncated {
+		result.Note += " · 下游调用图截断"
+	}
+	return result
+}
+
+func (b *flowBuilder) resolveHTTP() {
+	h := b.resolver.http
+	if h == nil {
+		return
+	}
+	for _, r := range b.resources {
+		if r.System == "HTTP" && r.Key != "" {
+			match := *h.lookup(r.Operation, r.Key)
+			if r.BaseKey != "" {
+				match.Note += " · 基址配置项 " + r.BaseKey
+			}
+			r.HTTP = &match
+		}
+	}
+	for _, key := range h.missing {
+		if !slices.Contains(b.graph.MissingModules, key) {
+			b.graph.MissingModules = append(b.graph.MissingModules, key)
+		}
+	}
+}
+
+func (w *serviceWalk) httpCall(i int, c *ast.CallExpr, r *Resource, next int) int {
+	match := r.HTTP
+	lane := w.serviceLane
+	w.serviceLane = match.Service
+	title := match.Handler
+	if j := strings.LastIndex(title, "\\"); j >= 0 {
+		title = title[j+1:]
+	}
+	recv := w.add(i, c, "HTTP 实现", title, next)
+	server := &w.Nodes[recv-1]
+	server.HTTP = match
+	server.Candidate = true
+	if len(match.Steps) > 0 {
+		server.Line = match.Steps[0].Line
+		server.EndLine = server.Line
+	}
+	frame := flowFrame{flowBuilder: w.flowBuilder, id: i}
+	prefix := append(frame.callPath(), r.Operation+" "+r.Key)
+	for _, db := range match.Queries {
+		q := db
+		q.Path = append(slices.Clone(prefix), db.Path...)
+		line := 0
+		if len(q.Evidence) > 0 {
+			line = q.Evidence[0].Line
+		}
+		server.Accesses = append(server.Accesses, FlowNode{Kind: "数据库查询", Text: q.summary(), Service: match.Service, ServiceLane: match.Service, Database: &q, Candidate: true, Line: line})
+	}
+	w.serviceLane = lane
+	start := w.add(i, c, "HTTP", r.Operation+" "+r.Key, recv)
+	n := &w.Nodes[start-1]
+	n.Callee = match.Service
+	n.Candidate = true
+	resource := *r
+	resource.Path = frame.callPath()
+	n.Resource = &resource
+	return start
+}

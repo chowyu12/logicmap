@@ -199,7 +199,9 @@ export function workflowLayout(graph, nodes, edges, compact = false) {
     const label = [
       e.Label,
       e.Transfer === "call"
-        ? "gRPC 调用"
+        ? nodes[e.From - 1].Kind === "HTTP"
+          ? "HTTP 调用"
+          : "gRPC 调用"
         : e.Transfer === "return"
           ? compact
             ? "返回"

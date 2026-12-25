@@ -109,6 +109,7 @@ type registration struct {
 	loc  Location
 }
 type resolver struct {
+	http          *httpIndex
 	boundaries    map[*ast.CallExpr]*ClientBoundary
 	unresolved    map[*method]bool
 	entryVersions map[string]string
@@ -537,7 +538,17 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 	if err != nil {
 		return graph, err
 	}
-	graph = CallGraph{Version: 1, Roots: ws.Roots, Repositories: ws.Repositories, Warnings: ws.Warnings}
+	if o.Logic {
+		roots, err := Roots(paths)
+		if err != nil {
+			return graph, err
+		}
+		r.http = &httpIndex{paths: roots, r: r, ws: ws, resolved: map[string]*HTTPResolution{}}
+	}
+	return traceIndexed(ws, r, o, false)
+}
+func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallGraph, error) {
+	graph := CallGraph{Version: 1, Roots: ws.Roots, Repositories: ws.Repositories, Warnings: ws.Warnings}
 	if o.HTTPMethod != "" {
 		api, err := ws.FindAPI(o.HTTPMethod, o.URL, o.Repo)
 		if err != nil {
@@ -580,7 +591,9 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 			}
 		}
 	}
-	r.discover()
+	if !nested {
+		r.discover()
+	}
 	queue := []*method{entries[0]}
 	ids := map[*method]int{entries[0]: 0}
 	depths := []int{0}
@@ -715,7 +728,7 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 		}
 		if len(targets) == 0 && isSel && f.imports[ident(sel.X)] == "" {
 			if typ, key := r.externalField(f, sel.X, vars); typ != "" {
-				if r.boundaries != nil && key != "" && matchesRequest(f, call, typ, sel.Sel.Name) {
+				if r.boundaries != nil && key != "" && matchesRequest(f, call, typ, sel.Sel.Name, key) {
 					r.boundaries[call] = &ClientBoundary{Module: key, Receiver: typ, Method: sel.Sel.Name}
 					r.unresolved[m] = true
 				}
@@ -785,7 +798,7 @@ func (r *resolver) parseSource(f *source) bool {
 
 // A typed receiver and a matching request literal are evidence of a
 // client boundary, not proof of gRPC, a registration or a service name.
-func matchesRequest(f *source, call *ast.CallExpr, receiver, method string) bool {
+func matchesRequest(f *source, call *ast.CallExpr, receiver, method, key string) bool {
 	if len(call.Args) < 2 {
 		return false
 	}
@@ -798,5 +811,5 @@ func matchesRequest(f *source, call *ast.CallExpr, receiver, method string) bool
 		return false
 	}
 	pkg := f.imports[ident(t.X)]
-	return pkg != "" && strings.HasPrefix(receiver, pkg+".") && strings.LastIndex(receiver, ".") == len(pkg) && (t.Sel.Name == method+"Req" || t.Sel.Name == method+"Request")
+	return pkg != "" && (f.requires[pkg] == key || strings.HasPrefix(receiver, pkg+".") && strings.LastIndex(receiver, ".") == len(pkg)) && (t.Sel.Name == method+"Req" || t.Sel.Name == method+"Request")
 }

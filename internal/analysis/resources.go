@@ -11,8 +11,10 @@ import (
 // Resource is a source-backed client boundary. Key is an expression if its
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
-	Conditional                 bool   `json:",omitempty"`
-	Client                      string `json:",omitempty"`
+	BaseKey                     string          `json:",omitempty"`
+	HTTP                        *HTTPResolution `json:",omitempty"`
+	Conditional                 bool            `json:",omitempty"`
+	Client                      string          `json:",omitempty"`
 	System, Operation, Key, TTL string
 	Dynamic                     bool   `json:",omitempty"`
 	Prefix                      string `json:",omitempty"`
@@ -146,7 +148,9 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 			}
 
 			if len(c.Args) > 0 && m.src.imports[ident(sel.X)] == "net/http" {
-				r.Key = httpPath(redisScope{m: m, r: b.resolver}, c.Args[0], 0)
+				scope := redisScope{m: m, r: b.resolver}
+				r.Key = httpPath(scope, c.Args[0], 0)
+				r.BaseKey = httpBaseKey(scope, c.Args[0])
 			}
 			return r
 		}
