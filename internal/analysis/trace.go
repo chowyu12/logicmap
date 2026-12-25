@@ -579,7 +579,7 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	}
 	if o.Logic {
 		graph.overview()
-		graph.Flow = buildFlow(&graph, queue)
+		graph.Flow = buildFlow(&graph, queue, r)
 	}
 	return graph, nil
 }

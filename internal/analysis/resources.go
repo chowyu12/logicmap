@@ -11,6 +11,8 @@ import (
 // Resource is a source-backed client boundary. Key is an expression if its
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
+	Conditional                 bool   `json:",omitempty"`
+	Client                      string `json:",omitempty"`
 	System, Operation, Key, TTL string
 	Dynamic                     bool   `json:",omitempty"`
 	Prefix                      string `json:",omitempty"`
@@ -35,15 +37,18 @@ func (r Resource) summary() string {
 	}
 	return strings.TrimSpace(text)
 }
-func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
-	r := b.clientAt(i, c)
-	if r == nil || r.System != "Redis" {
-		return r
-	}
-	m := b.methods[i]
+func (r *Resource) resolveKey(scope redisScope, c *ast.CallExpr) {
+	m := scope.m
 	k := keyOffset(m, c)
-	scope := redisScope{m: m}
-	key := scope.key(c.Args[k], 0)
+	expr := c.Args[k]
+	switch r.Operation {
+	case "MGET", "DEL", "UNLINK", "EXISTS":
+		if keys := batchKeys(m, expr); len(keys) == 1 {
+			expr = keys[0]
+		}
+	}
+	key := scope.key(expr, 0)
+	r.Conditional = scope.state.conditional
 	r.Key = key.display()
 	if len(key) > 1 {
 		r.Dynamic = true
@@ -55,7 +60,6 @@ func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
 	if ttl := expiryArg(r.Operation, c.Args[k:]); ttl != nil {
 		r.TTL = scope.expiry(ttl, 0)
 	}
-	return r
 }
 
 func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
@@ -113,6 +117,16 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 			return nil
 		}
 		r.System = "对象存储"
+		switch {
+		case strings.Contains(origin, "aliyun/") && strings.Contains(origin, "oss"):
+			r.Client = "阿里云 OSS"
+		case strings.Contains(origin, "aws-sdk-go") && strings.Contains(origin, "/s3"):
+			r.Client = "Amazon S3"
+		default:
+			if receiver != "client" && receiver != "" {
+				r.Client = shortName(sel.X)
+			}
+		}
 		for _, a := range c.Args {
 			if obj, ok := bare(a).(*ast.CompositeLit); ok {
 				for _, x := range obj.Elts {
@@ -142,6 +156,9 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 		return nil
 	}
 	r.System = "Redis"
+	if receiver != "redis" {
+		r.Client = shortName(sel.X)
+	}
 	r.Operation = op
 	return r
 }
@@ -233,7 +250,7 @@ func (b *flowBuilder) discoverResources(mark func(int)) {
 		}
 		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
-				if r := b.resourceAt(i, c); r != nil {
+				if r := b.clientAt(i, c); r != nil {
 					b.resources[dbSite{i, c.Lparen}] = r
 					mark(i)
 				}

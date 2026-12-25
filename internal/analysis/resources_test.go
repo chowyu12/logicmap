@@ -41,6 +41,9 @@ func TestResourceTrace(t *testing.T) {
 		var hits []string
 		for _, n := range f.Nodes {
 			if n.Resource != nil {
+				if n.Service != "demo.Catalog" {
+					t.Fatalf("missing service: %+v", n)
+				}
 				if n.Resource.Key != "receipt:latest" || !strings.Contains(strings.Join(n.Resource.Path, " "), "demo.Catalog.Read") {
 					t.Fatal(n.Resource)
 				}

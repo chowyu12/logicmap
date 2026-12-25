@@ -44,13 +44,28 @@ function detailLabel(steps) {
   return labels.join("、") || "细节";
 }
 
+function dependencyName(n) {
+  if (n.RPC) return "gRPC · " + n.RPC;
+  const r = n.Resource;
+  const action = n.Database
+    ? (n.Database.Operation || "查询") + " " + n.Database.Tables.join("、")
+    : [
+        r.System === "对象存储" && r.Client ? null : r.System,
+        r.Client,
+        r.Operation,
+      ]
+        .filter(Boolean)
+        .join(" ");
+  return [n.Service, action].filter(Boolean).join(" → ");
+}
+
 export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const { Nodes, Edges, Entry, Partial } = flow;
   const links = Nodes.map(() => []);
   for (const e of Edges || []) links[e.From - 1].push(e);
   const mode = flow.StageCount ? "stage" : Nodes[0].SourceID ? "core" : "full";
   const lanes = mode === "stage" && !flow.Open;
-  const resources = Nodes.filter((n) => n.Database || n.Resource);
+  const resources = Nodes.filter((n) => n.Database || n.Resource || n.RPC);
   const jumps = flow.StageCount
     ? Nodes
     : Nodes.filter(
@@ -81,7 +96,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
  ${flow.Open ? `<button class="flowSwitch" data-collapse>收起阶段 ${flow.Open}</button>` : ""}
  <select aria-label="定位流程阶段">${jumps.map((n) => `<option value="${n.ID}">${n.ID} · ${esc(n.Kind)}　${esc(n.Text)}</option>`).join("")}</select>
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
- ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.Text)}">${n.ID} · ${esc(n.Database ? (n.Database.Operation || "查询") + " " + n.Database.Tables.join("、") : n.Resource.System + " " + n.Resource.Operation)}</button>`).join("")}</div>` : ""}
+ ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.Text)}">${n.ID} · ${esc(dependencyName(n))}</button>`).join("")}</div>` : ""}
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
  <div class="flowInfo">${flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),

@@ -231,6 +231,9 @@ func callers(args []string, w io.Writer) error {
 	fmt.Fprintf(w, "%s · 命中 %d / %d 个 HTTP API · %d 个入口未解析 · %d 处调用未解析\n", target, g.MatchedAPIs, g.TotalAPIs, g.MissingEntries, g.Gaps)
 	if g.UnknownKeys > 0 {
 		fmt.Fprintf(w, "另有 %d 处 Redis 键无法静态确定，未计入结果\n", g.UnknownKeys)
+		for _, issue := range g.RedisIssues {
+			fmt.Fprintf(w, "  %s · %s · %s · %s/%s:%d\n", issue.Operation, issue.Key, issue.Evidence, g.Roots[issue.Site.Root], issue.Site.Path, issue.Site.Line)
+		}
 	}
 	for _, warning := range g.Warnings {
 		fmt.Fprintln(w, warning)
@@ -287,6 +290,9 @@ func callers(args []string, w io.Writer) error {
 				fmt.Fprintf(w, "（%s）", a.TTL)
 			}
 			fmt.Fprintln(w)
+			if a.Evidence != "" {
+				fmt.Fprintln(w, "    键来源 ·", a.Evidence)
+			}
 			for _, n := range a.Clients {
 				fmt.Fprintf(w, "    客户端实现参考 · %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
 			}

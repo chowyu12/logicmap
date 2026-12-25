@@ -3,6 +3,7 @@ package analysis
 import (
 	"go/ast"
 	"go/token"
+	"path"
 	"slices"
 	"strings"
 )
@@ -16,6 +17,8 @@ type BusinessFlow struct {
 	Partial bool
 }
 type FlowNode struct {
+	Service                     string         `json:",omitempty"`
+	RPC                         string         `json:",omitempty"`
 	Origin                      string         `json:",omitempty"`
 	Lane                        string         `json:",omitempty"`
 	Resource                    *Resource      `json:",omitempty"`
@@ -33,6 +36,9 @@ type FlowLink struct {
 	Label    string
 }
 type flowBuilder struct {
+	keys      *redisIndex
+	arguments [][]ast.Expr
+	resolver  *resolver
 	stack     []int
 	queries   map[dbSite]*DatabaseQuery
 	resources map[dbSite]*Resource
@@ -80,7 +86,7 @@ func (b *flowBuilder) link(from, to int, label string) {
 		b.Edges = append(b.Edges, FlowLink{from, to, label})
 	}
 }
-func buildFlow(g *CallGraph, methods []*method) *BusinessFlow {
+func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 	n := len(methods)
 	b := &flowBuilder{graph: g, methods: methods, expand: make([]bool, n), active: make([]bool, n), calls: make([]map[token.Pos][]CallEdge, n)}
 	incoming := make([][]int, n)
@@ -104,6 +110,11 @@ func buildFlow(g *CallGraph, methods []*method) *BusinessFlow {
 		if e.RPC != "" {
 			mark(e.To)
 		}
+	}
+	b.resolver = r
+	b.keys = &redisIndex{graph: b, ids: map[*method]int{}}
+	for i, m := range methods {
+		b.keys.ids[m] = i
 	}
 	b.discoverQueries(mark)
 	b.discoverResources(mark)
@@ -603,9 +614,45 @@ func (b *flowFrame) callPath() []string {
 	}
 	return path
 }
+
+// Prefer the closest RPC on the active path. A shared utility package
+// performing I/O is not itself the service handling the request.
+func (b *flowFrame) owner() string {
+	for i := len(b.stack) - 1; i > 0; i-- {
+		for _, e := range b.graph.Edges {
+			if e.From == b.stack[i-1] && e.To == b.stack[i] && e.RPC != "" {
+				if j := strings.LastIndex(e.RPC, "."); j > 0 {
+					return e.RPC[:j]
+				}
+			}
+		}
+	}
+	if len(b.graph.Nodes) == 0 {
+		return ""
+	}
+	i := b.graph.Nodes[0].Repo
+	if i < 0 || i >= len(b.graph.Repositories) {
+		return ""
+	}
+	repo := b.graph.Repositories[i]
+	if repo.Path != "" && repo.Path != "." {
+		return path.Base(repo.Path)
+	}
+	if len(repo.Modules) == 1 && repo.Modules[0].Name != "" {
+		return path.Base(repo.Modules[0].Name)
+	}
+	return ""
+}
 func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 	if resource := b.resources[dbSite{b.id, c.Lparen}]; resource != nil {
 		r := *resource
+		if r.System == "Redis" {
+			scope := redisScope{m: b.methods[0], r: b.resolver, state: &keyEval{index: b.keys}}
+			for i, args := range b.arguments {
+				scope = scope.child(b.methods[b.stack[i+1]], args)
+			}
+			r.resolveKey(scope, c)
+		}
 		r.Path = b.callPath()
 		var clients []string
 		candidate := false
@@ -622,7 +669,8 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		}
 		id := b.node(c, r.System, r.summary(), next)
 		b.Nodes[id-1].Resource = &r
-		b.Nodes[id-1].Candidate = candidate || len(clients) > 1
+		b.Nodes[id-1].Service = b.owner()
+		b.Nodes[id-1].Candidate = candidate || len(clients) > 1 || r.Dynamic || r.Conditional
 		return id
 	}
 	if q := b.queries[dbSite{b.id, c.Lparen}]; q != nil {
@@ -635,6 +683,7 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		copyQuery.Path = b.callPath()
 
 		b.Nodes[id-1].Database = &copyQuery
+		b.Nodes[id-1].Service = b.owner()
 		for _, edge := range b.calls[b.id][c.Lparen] {
 			copyQuery.Path = append(copyQuery.Path, b.graph.Nodes[edge.To].Name)
 			if edge.Candidate {
@@ -662,8 +711,11 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 			kind = "gRPC"
 		}
 		before := len(b.Nodes)
+		b.arguments = append(b.arguments, c.Args)
 		entry := b.function(e.To, next)
+		b.arguments = b.arguments[:len(b.arguments)-1]
 		start := b.node(c, kind, title, entry)
+		b.Nodes[start-1].RPC = e.RPC
 		b.Nodes[start-1].Candidate = e.Candidate
 		if len(calls) > 1 {
 			loc := b.graph.Nodes[e.To]

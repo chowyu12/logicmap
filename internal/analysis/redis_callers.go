@@ -10,6 +10,7 @@ import (
 
 type RedisTarget struct{ Key, Prefix, Access string }
 type RedisAccess struct {
+	Evidence                    string `json:",omitempty"`
 	Key, Operation, TTL, Expiry string
 	Read, Write, Candidate      bool
 	Site                        Location
@@ -62,6 +63,7 @@ func (p keyPattern) matches(t RedisTarget) bool {
 }
 
 type redisScope struct {
+	state   *keyEval
 	m       *method
 	r       *resolver
 	parent  *redisScope
@@ -133,7 +135,7 @@ func (s redisScope) resolve(e ast.Expr) (redisScope, ast.Expr) {
 		v = f.globals[x.Name]
 	}
 	if v.expr != nil {
-		return redisScope{m: &method{src: v.file}, r: s.r}, v.expr
+		return redisScope{m: &method{src: v.file}, r: s.r, state: s.state}, v.expr
 	}
 	return s, nil
 }
@@ -154,8 +156,68 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 		if x.Op == token.ADD {
 			return s.key(x.X, d+1).join(s.key(x.Y, d+1))
 		}
+	case *ast.Ident:
+		if s.state != nil {
+			if fallback := s.emptyDefault(x); fallback != nil {
+				if next, val := s.resolve(x); val != nil {
+					original := next.key(val, d+1)
+					if original[0] != "" {
+						return original
+					}
+					if len(original) > 1 {
+						s.state.conditional = true
+						s.state.reason = "仅匹配参数为空时的默认值"
+					}
+				} else {
+					s.state.conditional = true
+					s.state.reason = "仅匹配参数为空时的默认值"
+				}
+				return s.key(fallback, d+1)
+			}
+			if value, config := s.guarded(x); value != nil {
+				s.state.conditional = true
+				s.state.config = config
+				return s.key(value, d+1)
+			}
+		}
+		if next, val := s.resolve(x); val != nil {
+			return next.key(val, d+1)
+		}
+	case *ast.IndexExpr:
+		if s.state != nil && lit(x.Index) != "" {
+			s.state.config = lit(x.Index)
+		}
+	case *ast.SelectorExpr:
+		if next, val := s.resolve(x); val != nil {
+			return next.key(val, d+1)
+		}
+		return s.field(x.X, x.Sel.Name, d+1)
 	case *ast.CallExpr:
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+			if len(x.Args) == 0 && sel.Sel.Name == "String" {
+				return s.builder(ident(sel.X), x, d)
+			}
+			if len(x.Args) == 0 && strings.HasPrefix(sel.Sel.Name, "Get") && len(sel.Sel.Name) > 3 {
+				var targets []*method
+				if s.state != nil {
+					targets = s.state.index.targets(s.m, x.Lparen)
+				}
+				if len(targets) == 0 || len(targets) == 1 && strings.HasSuffix(targets[0].src.path, ".pb.go") {
+					return s.field(sel.X, sel.Sel.Name[3:], d+1)
+				}
+			}
+			if s.m.src.imports[ident(sel.X)] == "strconv" {
+				if sel.Sel.Name == "Itoa" && len(x.Args) == 1 || sel.Sel.Name == "FormatInt" && len(x.Args) == 2 && s.m.src.text(x.Args[1]) == "10" {
+					return s.number(x.Args[0], d+1)
+				}
+			}
+		}
 		if shortName(x.Fun) == "Sprintf" && len(x.Args) > 0 {
+			if fun, ok := x.Fun.(*ast.SelectorExpr); ok {
+				if pkg := s.m.src.imports[ident(fun.X)]; pkg != "" && pkg != "fmt" {
+					return s.helper(x, d)
+				}
+			}
 			format := s.key(x.Args[0], d+1)
 			if len(format) != 1 {
 				return unknown
@@ -175,14 +237,21 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 					return unknown
 				}
 				part := unknown
+				if spec == "%d" {
+					part = s.number(x.Args[i], d+1)
+				}
 				if spec == "%s" || spec == "%v" {
 					part = s.key(x.Args[i], d+1)
 				}
 				out = out.join(part)
 				i++
 			}
+			if i != len(x.Args) {
+				return unknown
+			}
 			return out.join(keyPattern{str[pos:]})
 		}
+		return s.helper(x, d)
 	default:
 		if next, val := s.resolve(e); val != nil {
 			return next.key(val, d+1)
@@ -192,8 +261,9 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 }
 
 func (out *CallerReport) redisPaths(apis []API, entries map[Location]*method, incoming map[*method][]arc, queue []*method, r *resolver) {
-	b, _ := callerGraph(queue, incoming)
+	b, ids := callerGraph(queue, incoming)
 	t := *out.Redis
+	index := &redisIndex{graph: &b, ids: ids, args: map[*method]map[token.Pos][]ast.Expr{}}
 	for i, m := range queue {
 		if m.decl.Body == nil {
 			continue
@@ -224,34 +294,47 @@ func (out *CallerReport) redisPaths(apis []API, entries map[Location]*method, in
 			case "MSET", "MSETNX":
 				stride = 2
 			}
+			var keys []ast.Expr
 			for k := 0; k < len(args); k += stride {
+				if stride == 1 && (op == "MGET" || op == "DEL" || op == "UNLINK" || op == "EXISTS") {
+					keys = append(keys, batchKeys(m, args[k])...)
+				} else {
+					keys = append(keys, args[k])
+				}
+			}
+			for _, expr := range keys {
 				// Bind wrapper parameters along a specific caller path. Never propagate a
 				// key from one invocation to all other callers of the same helper.
 				var visit func(*method, []arc, [][]ast.Expr)
 				visit = func(outer *method, tail []arc, arguments [][]ast.Expr) {
 					pending := false
-					scope := &redisScope{m: outer, r: r, pending: &pending}
+					state := &keyEval{index: index}
+					scope := &redisScope{m: outer, r: r, pending: &pending, state: state}
 					for j, a := range tail {
-						scope = &redisScope{m: a.to, r: r, parent: scope, args: arguments[j], pending: &pending}
+						scope = &redisScope{m: a.to, r: r, state: state, parent: scope, args: arguments[j], pending: &pending}
 					}
-					key := scope.key(args[k], 0)
+					key := scope.key(expr, 0)
 					a := base
 					if ttl := expiryArg(op, args); ttl != nil {
 						a.TTL = scope.expiry(ttl, 0)
 					}
-					if pending && len(tail) < 6 && len(incoming[outer]) > 0 {
+					if pending && len(tail) < 10 && len(incoming[outer]) > 0 {
 						bound := false
 						for _, step := range incoming[outer] {
-							if step.edge.RPC != "" || step.from == outer {
+							if step.from == outer {
 								continue
 							}
-							var argsAtCall []ast.Expr
-							ast.Inspect(step.from.decl.Body, func(n ast.Node) bool {
-								if call, ok := n.(*ast.CallExpr); ok && call.Lparen == step.edge.pos {
-									argsAtCall = call.Args
+							cycle := false
+							for _, hop := range tail {
+								if hop.to == step.from {
+									cycle = true
+									break
 								}
-								return argsAtCall == nil
-							})
+							}
+							if cycle {
+								continue
+							}
+							argsAtCall := index.arguments(step)
 							if argsAtCall != nil {
 								bound = true
 								visit(step.from, append([]arc{step}, tail...), append([][]ast.Expr{argsAtCall}, arguments...))
@@ -261,16 +344,21 @@ func (out *CallerReport) redisPaths(apis []API, entries map[Location]*method, in
 							return
 						}
 					}
-					if strings.Join(key, "") == "" {
+					a.Key = key.display()
+					a.Candidate = len(key) > 1 || state.conditional
+					a.Expiry = expiryLabel(op, a.TTL)
+					a.Evidence = state.note()
+					if (len(key) > 1 && strings.Trim(strings.Join(key, ""), ":_-/ .") == "") || a.Key == "" {
+						if a.Evidence == "" {
+							a.Evidence = "运行时变量或未解析的表达式"
+						}
+						out.RedisIssues = append(out.RedisIssues, a)
 						out.UnknownKeys++
 						return
 					}
 					if !key.matches(t) {
 						return
 					}
-					a.Key = key.display()
-					a.Candidate = len(key) > 1
-					a.Expiry = expiryLabel(op, a.TTL)
 					start := len(out.Matches)
 					out.paths(apis, entries, incoming, outer, nil, tail, nil)
 					for j := start; j < len(out.Matches); j++ {

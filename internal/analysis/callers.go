@@ -7,6 +7,7 @@ import (
 )
 
 type CallerReport struct {
+	RedisIssues                              []RedisAccess   `json:",omitempty"`
 	Redis                                    *RedisTarget    `json:",omitempty"`
 	UnknownKeys                              int             `json:",omitempty"`
 	Database                                 *DatabaseTarget `json:",omitempty"`

@@ -79,3 +79,96 @@ func TestRedisReverse(t *testing.T) {
 		}
 	}
 }
+
+func TestRedisRequestBinding(t *testing.T) {
+	roots, _ := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"routes.go": `package web
+ import api "example.org/contract/v2"
+ func mount(r Router){r.GET("/red",Red);r.GET("/blue",Blue)}
+ func Red(){request:=&api.Request{Key:"red"};api.NewCatalogClient(nil).Read(ctx,request)}
+ func Blue(){api.NewCatalogClient(nil).Read(ctx,&api.Request{Key:"blue"})}
+ `})
+	writeFixture(t, roots[2], map[string]string{"deep/impl.go": `package business
+ type Executor struct{}
+ func New()*Executor{return &Executor{}}
+ func (e *Executor)Read(ctx context.Context,req *Request){fetch(req)}
+ func fetch(req *Request){redis.Get(ctx,makeKey(req.GetKey()))}
+ func makeKey(name string)string{return fmt.Sprintf("tenant:%s",name)}
+ `})
+	for _, color := range []string{"red", "blue"} {
+		g, err := RedisCallers(roots, RedisTarget{Key: "tenant:" + color})
+		if err != nil || len(g.Matches) != 1 || g.Matches[0].Path != "/"+color || g.Matches[0].Redis.Candidate || len(g.Matches[0].Nodes) != 3 {
+			t.Fatalf("%v: %+v", err, g.Matches)
+		}
+	}
+}
+
+func TestRedisConstructors(t *testing.T) {
+	roots, _ := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"routes.go": `package web
+ import "strconv"
+ import "strings"
+ import worker "example.org/worker/deep"
+ func mount(r Router){r.GET("/find",Find)}
+ func Find(){
+ keys:=make([]string,0)
+ for _,v:=range ids{key:=worker.Build(v);keys=append(keys,key)}
+ redis.MGet(ctx,keys...)
+ redis.Get(ctx,worker.Build(42))
+ redis.Get(ctx,config["service.cache"])
+ redis.Get(ctx,defaultKey()+":item")
+ redis.Get(ctx,fmt.Sprintf("%s:%s",req.Group,req.ID))
+ k:=""
+ if req.ID!=""{k="guard:"+req.ID}
+ if k!=""{redis.Set(ctx,k,payload,0)}
+ redis.Get(ctx,fmt.Sprintf("sku:%d",123))
+ }
+ func defaultKey()string{
+ k,ok:=config["product.prefix"]
+ if !ok{k="fallback"}
+ return k
+ }
+ `})
+	writeFixture(t, roots[2], map[string]string{"deep/impl.go": `package business
+ import "strings"
+ import "strconv"
+ func Build(id int)string{
+ b:=strings.Builder{}
+ b.WriteString("stock:")
+ b.WriteString(strconv.Itoa(id))
+ return b.String()
+ }
+ `})
+	for key, n := range map[string]int{"stock:42": 2, "fallback:item": 1, "service.cache": 0, "sku:124": 0, "sku:123": 1, "guard:5": 1, "other:thing": 0} {
+		g, err := RedisCallers(roots, RedisTarget{Key: key})
+		if err != nil || len(g.Matches) != n || g.UnknownKeys != 2 {
+			t.Fatalf("%s: %v: matches=%+v issues=%+v", key, err, g.Matches, g.RedisIssues)
+		}
+		if key == "fallback:item" && (!g.Matches[0].Redis.Candidate || g.Matches[0].Redis.Evidence == "") {
+			t.Fatal("default must remain conditional")
+		}
+	}
+}
+
+func TestRedisBoundDefaults(t *testing.T) {
+	roots, _ := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"routes.go": `package web
+ func mount(r Router){r.GET("/default",Default);r.GET("/specific",Specific);r.GET("/unknown",UnknownSource)}
+ func Default(){read("")}
+ func Specific(){read("other")}
+ func UnknownSource(){read(req.Source)}
+ func read(prefix string){
+ if prefix==""{prefix="default"}
+ redis.Get(ctx, prefix+"_"+req.ID)
+ }
+ `})
+	g, err := RedisCallers(roots, RedisTarget{Prefix: "default_"})
+	if err != nil || g.MatchedAPIs != 2 {
+		t.Fatal(err, g.Matches)
+	}
+	for _, p := range g.Matches {
+		if p.Path == "/specific" || p.Path == "/unknown" && p.Redis.Evidence == "" {
+			t.Fatal(p.Redis)
+		}
+	}
+}

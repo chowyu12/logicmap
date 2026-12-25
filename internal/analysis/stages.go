@@ -101,12 +101,15 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 				ids = append(ids, id)
 			}
 		}
-		node := FlowNode{Lane: first.Lane, Resource: first.Resource, EndLine: first.EndLine, Database: first.Database, ID: len(result.Nodes) + 1, Function: first.Function, Line: first.Line, SourceID: first.SourceID, Steps: ids}
+		node := FlowNode{Service: first.Service, Lane: first.Lane, Resource: first.Resource, EndLine: first.EndLine, Database: first.Database, ID: len(result.Nodes) + 1, Function: first.Function, Line: first.Line, SourceID: first.SourceID, Steps: ids}
 		var steps []FlowNode
 		for _, id := range ids {
 			stage[id] = node.ID
 			v := f.Nodes[id-1]
 			node.Candidate = node.Candidate || v.Candidate
+			if v.RPC != "" {
+				node.RPC = v.RPC
+			}
 			if node.Origin == "" {
 				node.Origin = v.Origin
 			}

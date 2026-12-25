@@ -21,6 +21,7 @@ function render(report, body) {
  ${fn ? "<small>" + where(fn) + "</small>" : ""}
  <p>全工作区 · ${report.TotalAPIs} 个 API · ${report.Visited} 个可达函数 · ${report.MissingEntries} 个入口和 ${report.Gaps} 处调用未解析</p>
  ${redis ? "<p>过期策略来自调用参数，非实时剩余 TTL。" + (report.UnknownKeys ? report.UnknownKeys + " 处 Redis 键无法确定，未计入结果。" : "") + "</p>" : ""}
+ ${report.RedisIssues?.length ? `<details><summary>查看未确定的 Redis 键 · ${report.RedisIssues.length}</summary>${report.RedisIssues.map((r) => `<div class="hop"><b>${esc(r.Operation)} · ${esc(r.Key || "未知键")}</b><p>${esc(r.Evidence)}</p><small>${where(r.Site)}</small></div>`).join("")}</details>` : ""}
  ${report.Warnings?.length ? "<details><summary>扫描警告</summary>" + esc(report.Warnings.join(" / ")) + "</details>" : ""}
  ${Matches.length ? "<small>按入口和命中位置展示路径。候选表示存在推断或多个可能实现。</small>" : "未找到可静态追踪的调用路径。请检查入口、依赖和生成代码是否都在工作区。"}`;
   for (const p of Matches) {
@@ -50,7 +51,7 @@ function render(report, body) {
           : "") +
           steps(p) +
           (r
-            ? `<div class="hop"><b>Redis · ${action}</b><p>${detail}</p><small>调用位置 · ${where(r.Site)}</small>${(r.Clients || []).map((n) => "<small>客户端实现参考 · " + esc(n.Name) + " · " + where(n) + "</small>").join("")}</div>`
+            ? `<div class="hop"><b>Redis · ${action}</b><p>${detail}</p>${r.Evidence ? "<p>" + esc(r.Evidence) + "</p>" : ""}<small>调用位置 · ${where(r.Site)}</small>${(r.Clients || []).map((n) => "<small>客户端实现参考 · " + esc(n.Name) + " · " + where(n) + "</small>").join("")}</div>`
             : "") +
           (a
             ? `<div class="hop"><b>${esc(a.Operation)} · ${esc(target.Table)} · ${esc(a.Roles.join("、"))}</b><small>SQL 调用点 · ${where(a.Site)}</small></div>`
