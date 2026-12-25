@@ -14,13 +14,17 @@ import (
 const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]`
+logicmap api trace METHOD /path [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api callers (-rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
 func apiCommand(args []string, w io.Writer) error {
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
 	op := args[0]
+	if op == "callers" {
+		return callers(args[1:], w)
+	}
 	n, ok := map[string]int{"list": 0, "search": 1, "show": 2, "trace": 2}[op]
 	if !ok {
 		if op == "-h" || op == "--help" || op == "help" {
@@ -139,4 +143,57 @@ func printAPI(w io.Writer, a analysis.API, detail bool) {
 	}
 	fields("请求", a.Request, a.RequestFields)
 	fields("响应", a.Response, a.ResponseFields)
+}
+
+func callers(args []string, w io.Writer) error {
+	flags := flag.NewFlagSet("api callers", flag.ContinueOnError)
+	var o analysis.TraceOptions
+	flags.StringVar(&o.Func, "func", "", "函数名，可带接收者")
+	flags.StringVar(&o.File, "file", "", "相对根目录的文件路径")
+	flags.IntVar(&o.Line, "line", 0, "函数声明行")
+	flags.IntVar(&o.Root, "root", -1, "根目录编号")
+	rpc := flags.String("rpc", "", "gRPC 服务名.方法名")
+	jsonMode := flags.Bool("json", false, "输出 JSON")
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	g, err := analysis.Callers(flags.Args(), *rpc, o)
+	if err != nil {
+		return err
+	}
+	if *jsonMode {
+		return json.NewEncoder(w).Encode(g)
+	}
+	target := g.RPC
+	if n := g.Function; n != nil {
+		target = fmt.Sprintf("%s [%d] %s:%d", n.Name, n.Root, n.Path, n.Line)
+	}
+	fmt.Fprintf(w, "%s · 命中 %d / %d 个 HTTP API · %d 个入口未解析 · %d 处调用未解析\n", target, len(g.Matches), g.TotalAPIs, g.MissingEntries, g.Gaps)
+	for _, warning := range g.Warnings {
+		fmt.Fprintln(w, warning)
+	}
+	for _, p := range g.Matches {
+		fmt.Fprintf(w, "\n%s %s [repo %d]\n", p.Method, p.Path, p.Repo)
+		for i, n := range p.Nodes {
+			fmt.Fprintf(w, "  %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
+			if i < len(p.Edges) {
+				e := p.Edges[i]
+				label := e.Kind
+				if e.RPC != "" {
+					label = "gRPC " + e.RPC
+				}
+				if e.Candidate {
+					label += " (候选)"
+				}
+				if e.To < 0 {
+					label += " (服务实现未解析)"
+				}
+				fmt.Fprintf(w, "    ↓ L%d %s\n", e.Line, label)
+			}
+		}
+	}
+	return nil
 }

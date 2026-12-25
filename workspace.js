@@ -1,3 +1,4 @@
+import { openCallers } from "./callers.js";
 import { openTrace } from "./trace.js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
@@ -165,6 +166,7 @@ export function change(action = "open", index = 0) {
 function render() {
   page.innerHTML = `<header><strong><span class="logo">${icon("blocks")}</span>LogicMap</strong><b class="sep"></b>工作区
  ${button("demo", "订单示例", "demo")}
+ ${ws && desktop ? button("callers", "反查 API") : ""}
  ${ws && desktop ? button("refresh", icon("refresh-cw"), "", "刷新索引") : ""}
  ${button(desktop ? (ws ? "add" : "open") : "import", icon(ws ? "folder-plus" : "folder-open") + (desktop ? (ws ? "添加目录" : "打开目录") : "导入报告"), "primary")}</header>`;
   if (!ws) {
@@ -399,6 +401,7 @@ page.onclick = (e) => {
   const el = e.target.closest("[data-action]");
   if (!el) return;
   const [action, a, b, c] = el.dataset.action.split(":");
+  if (action === "callers") return openCallers();
   if (action === "demo") {
     page.replaceChildren();
     return;
@@ -491,7 +494,11 @@ function apiDetails(a) {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (e.key === "Escape" && q(".apiOverlay")) {
+    if (
+      !document.getElementById("callers") &&
+      e.key === "Escape" &&
+      q(".apiOverlay")
+    ) {
       q(".apiOverlay").remove();
       e.stopImmediatePropagation();
     }

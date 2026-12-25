@@ -1,0 +1,86 @@
+#callers {
+  margin: auto;
+  width: min(850px, 92vw);
+  height: 82vh;
+  max-height: none;
+  padding: 24px;
+  border: 0;
+  border-radius: 16px;
+  color: inherit;
+  overflow: hidden;
+  box-shadow: 0 14px 65px #142b5429;
+}
+#callers[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+#callers > div:first-child,
+#callers form {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+#callers button {
+  width: auto;
+  padding: 8px 15px;
+}
+#callers input,
+#callers select {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #ccd6e6;
+  border-radius: 8px;
+  background: white;
+  color: inherit;
+}
+#callers input:focus {
+  border-color: var(--blue);
+}
+#callers .primary {
+  background: var(--blue);
+  color: white;
+}
+#callers .results {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-right: 8px;
+  line-height: 1.65;
+}
+#callers p {
+  font-size: 13px;
+  color: #63738a;
+  margin: 6px 0;
+}
+#callers details {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-top: 12px;
+}
+#callers summary {
+  cursor: pointer;
+  font: 600 14px var(--mono);
+}
+#callers summary b,
+#callers .hop p {
+  color: var(--blue);
+}
+#callers em {
+  color: #965411;
+  background: #fff1dc;
+  font: 12px system-ui;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+#callers .hop {
+  padding: 10px 16px;
+  border-left: 2px solid #c3d4ff;
+  margin: 10px 0 0 6px;
+  background: #f6f9fe;
+}
+#callers small {
+  display: block;
+  font-weight: 400;
+}

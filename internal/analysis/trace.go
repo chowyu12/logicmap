@@ -413,12 +413,29 @@ func (r *resolver) concrete(t named) []named {
 	return out
 }
 
+func newResolver(o TraceOptions) *resolver {
+	return &resolver{dirs: map[string]*unit{}, packages: map[string][]*unit{}, services: map[named]service{}, bindings: map[string][]registration{}, config: o}
+}
+func (r *resolver) matches(o TraceOptions) []*method {
+	var entries []*method
+	for _, f := range r.entries {
+		r.load(f.unit)
+		for _, methods := range f.funcs {
+			for _, m := range methods {
+				if m.src == f && (o.Line == 0 || o.Line == m.loc.Line) && (m.loc.Name == o.Func || m.decl.Name.Name == o.Func) {
+					entries = append(entries, m)
+				}
+			}
+		}
+	}
+	return entries
+}
 func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	var graph CallGraph
 	if (o.Func == "" && o.HTTPMethod == "") || o.Depth < 1 || o.Depth > 64 {
 		return graph, fmt.Errorf("需要 -func 入口名和 1 到 64 的追踪深度")
 	}
-	r := resolver{dirs: map[string]*unit{}, packages: map[string][]*unit{}, services: map[named]service{}, bindings: map[string][]registration{}, config: o}
+	r := newResolver(o)
 	ws, err := index(paths, r.collect)
 	if err != nil {
 		return graph, err
@@ -445,17 +462,7 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 			}
 		}
 	}
-	var entries []*method
-	for _, f := range r.entries {
-		r.load(f.unit)
-		for _, methods := range f.funcs {
-			for _, m := range methods {
-				if m.src == f && (o.Line == 0 || o.Line == m.loc.Line) && (m.loc.Name == o.Func || m.decl.Name.Name == o.Func) {
-					entries = append(entries, m)
-				}
-			}
-		}
-	}
+	entries := r.matches(o)
 	if len(entries) == 0 {
 		return graph, fmt.Errorf("未找到入口 %s，请检查路径或刷新索引", o.Func)
 	}
@@ -469,101 +476,111 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	graph.Nodes = append(graph.Nodes, entries[0].loc)
 	for i := 0; i < len(queue); i++ {
 		m := queue[i]
-		f := m.src
 		if depths[i] >= o.Depth {
 			graph.Truncated = true
 			continue
 		}
-		r.walk(m, func(n ast.Node, vars env) {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
+		r.calls(m, func(dst *method, e CallEdge) {
+			if dst == nil {
 				return
 			}
-			line := f.line(call)
-			gap := func(name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) }
-			connect := func(dst *method, e CallEdge) {
-				id, ok := ids[dst]
-				if !ok {
-					if len(queue) >= 500 {
-						graph.Truncated = true
-						return
-					}
-					id = len(queue)
-					ids[dst] = id
-					queue = append(queue, dst)
-					depths = append(depths, depths[i]+1)
-					graph.Nodes = append(graph.Nodes, dst.loc)
-				}
-				e.From = i
-				e.To = id
-				e.Line = line
-				graph.Edges = append(graph.Edges, e)
-			}
-			sel, isSel := bare(call.Fun).(*ast.SelectorExpr)
-			if isSel {
-				receivers := r.infer(f, sel.X, vars, 0)
-				handled := false
-				for _, t := range receivers {
-					if svc, ok := r.services[t]; ok && svc.methods[sel.Sel.Name] {
-						handled = true
-						rpc := svc.wire + "." + sel.Sel.Name
-						var client *Location
-						for _, impl := range r.concrete(t) {
-							if decls := impl.pkg.funcs[impl.name+"."+sel.Sel.Name]; len(decls) == 1 {
-								client = &decls[0].loc
-								break
-							}
-						}
-						regs := r.bindings[svc.wire]
-						if len(regs) == 0 {
-							gap(rpc, "未找到可解析的服务注册")
-							continue
-						}
-						for _, reg := range regs {
-							targets := reg.impl.pkg.funcs[reg.impl.name+"."+sel.Sel.Name]
-							if len(targets) == 0 {
-								gap(rpc, "注册类型未找到具体方法")
-								continue
-							}
-							for _, dst := range targets {
-								connect(dst, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Registration: &reg.loc, Candidate: len(regs) > 1 || len(targets) > 1 || len(receivers) > 1})
-							}
-						}
-					} else if t.pkg.interfaces[t.name] {
-						handled = true
-						found := false
-						for _, impl := range r.concrete(t) {
-							for _, dst := range impl.pkg.funcs[impl.name+"."+sel.Sel.Name] {
-								connect(dst, CallEdge{Kind: "interface", Candidate: true})
-								found = true
-							}
-						}
-						if !found {
-							gap(t.name+"."+sel.Sel.Name, "接口绑定未知")
-						}
-					}
-				}
-				if handled {
+			id, ok := ids[dst]
+			if !ok {
+				if len(queue) >= 500 {
+					graph.Truncated = true
 					return
 				}
+				id = len(queue)
+				ids[dst] = id
+				queue = append(queue, dst)
+				depths = append(depths, depths[i]+1)
+				graph.Nodes = append(graph.Nodes, dst.loc)
 			}
-			targets := r.direct(f, call.Fun, vars, 0)
-			for _, dst := range targets {
-				// Constructor result types are used even when generated transport internals are skipped.
-				if results := dst.decl.Type.Results; results != nil && len(results.List) > 0 {
-					if _, ok := r.services[named{dst.src.unit, ident(results.List[0].Type)}]; ok {
-						continue
-					}
-				}
-				connect(dst, CallEdge{Kind: "go", Candidate: len(targets) > 1})
-			}
-			if len(targets) == 0 && isSel && f.imports[ident(sel.X)] != "" && strings.HasSuffix(sel.Sel.Name, "Client") && strings.HasPrefix(sel.Sel.Name, "New") {
-				gap(sel.Sel.Name, "客户端构造函数不在工作区")
-			}
-			if len(targets) == 0 && isSel && f.imports[ident(sel.X)] == "" {
-				gap(sel.Sel.Name, "接收者或方法未解析")
-			}
-		})
+			e.From = i
+			e.To = id
+
+			graph.Edges = append(graph.Edges, e)
+		}, func(line int, name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) })
 	}
 	return graph, nil
+}
+
+// calls reports a nil destination for a known RPC without a resolved server.
+func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, string, string)) {
+	f := m.src
+	r.walk(m, func(n ast.Node, vars env) {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		line := f.line(call)
+		gap := func(name, reason string) { miss(line, name, reason) }
+		connect := func(dst *method, e CallEdge) { e.Line = line; add(dst, e) }
+		sel, isSel := bare(call.Fun).(*ast.SelectorExpr)
+		if isSel {
+			receivers := r.infer(f, sel.X, vars, 0)
+			handled := false
+			for _, t := range receivers {
+				if svc, ok := r.services[t]; ok && svc.methods[sel.Sel.Name] {
+					handled = true
+					rpc := svc.wire + "." + sel.Sel.Name
+					var client *Location
+					for _, impl := range r.concrete(t) {
+						if decls := impl.pkg.funcs[impl.name+"."+sel.Sel.Name]; len(decls) == 1 {
+							client = &decls[0].loc
+							break
+						}
+					}
+					regs := r.bindings[svc.wire]
+					if len(regs) == 0 {
+						connect(nil, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Candidate: len(receivers) > 1})
+						gap(rpc, "未找到可解析的服务注册")
+						continue
+					}
+					for _, reg := range regs {
+						targets := reg.impl.pkg.funcs[reg.impl.name+"."+sel.Sel.Name]
+						if len(targets) == 0 {
+							connect(nil, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Candidate: len(receivers) > 1})
+							gap(rpc, "注册类型未找到具体方法")
+							continue
+						}
+						for _, dst := range targets {
+							connect(dst, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Registration: &reg.loc, Candidate: len(regs) > 1 || len(targets) > 1 || len(receivers) > 1})
+						}
+					}
+				} else if t.pkg.interfaces[t.name] {
+					handled = true
+					found := false
+					for _, impl := range r.concrete(t) {
+						for _, dst := range impl.pkg.funcs[impl.name+"."+sel.Sel.Name] {
+							connect(dst, CallEdge{Kind: "interface", Candidate: true})
+							found = true
+						}
+					}
+					if !found {
+						gap(t.name+"."+sel.Sel.Name, "接口绑定未知")
+					}
+				}
+			}
+			if handled {
+				return
+			}
+		}
+		targets := r.direct(f, call.Fun, vars, 0)
+		for _, dst := range targets {
+			// Constructor result types are used even when generated transport internals are skipped.
+			if results := dst.decl.Type.Results; results != nil && len(results.List) > 0 {
+				if _, ok := r.services[named{dst.src.unit, ident(results.List[0].Type)}]; ok {
+					continue
+				}
+			}
+			connect(dst, CallEdge{Kind: "go", Candidate: len(targets) > 1})
+		}
+		if len(targets) == 0 && isSel && f.imports[ident(sel.X)] != "" && strings.HasSuffix(sel.Sel.Name, "Client") && strings.HasPrefix(sel.Sel.Name, "New") {
+			gap(sel.Sel.Name, "客户端构造函数不在工作区")
+		}
+		if len(targets) == 0 && isSel && f.imports[ident(sel.X)] == "" {
+			gap(sel.Sel.Name, "接收者或方法未解析")
+		}
+	})
 }

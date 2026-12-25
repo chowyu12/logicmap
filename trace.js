@@ -1,3 +1,4 @@
+import { openCallers } from "./callers.js";
 import { invoke } from "@tauri-apps/api/core";
 import "./trace.css";
 
@@ -20,7 +21,11 @@ function close() {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (e.key === "Escape" && layer.childElementCount) {
+    if (
+      !document.getElementById("callers") &&
+      e.key === "Escape" &&
+      layer.childElementCount
+    ) {
       e.stopImmediatePropagation();
       close();
     }
@@ -122,14 +127,18 @@ function render(g) {
     const next = edges.filter((e) => e.From === idx);
     const gaps = (g.Gaps || []).filter((x) => x.From === idx);
     q("#evidence").innerHTML =
-      `<h3>${esc(n.Name)}</h3><small>${where(n)}</small><button class="primary" data-source>查看函数源码</button><pre hidden></pre>
- ${edge?.RPC ? '<div class="contract"><b>' + esc(edge.RPC) + "</b>" + proof("生成客户端", edge.Client) + proof("服务描述", edge.Descriptor) + proof("服务注册", edge.Registration) + "</div>" : ""}
+      `<h3>${esc(n.Name)}</h3><small>${where(n)}</small><button class="primary" data-source>查看函数源码</button><button data-reverse>按函数反查 API</button><pre hidden></pre>
+ ${edge?.RPC ? '<div class="contract"><b>' + esc(edge.RPC) + "</b><button data-rpc>按 gRPC 反查 API</button>" + proof("生成客户端", edge.Client) + proof("服务描述", edge.Descriptor) + proof("服务注册", edge.Registration) + "</div>" : ""}
  <h4>下游调用 · ${next.length}</h4>
  ${next.map((e) => `<button class="next" data-next="${edges.indexOf(e)}">L${e.Line} → ${esc(e.RPC || nodes[e.To].Name)}${e.Candidate ? "（候选）" : ""}</button>`).join("")}
  ${gaps.length ? "<h4>当前函数未解析 · " + gaps.length + "</h4>" + gaps.map((x) => "<p>L" + x.Line + " " + esc(x.Name) + " · " + esc(x.Reason) + "</p>").join("") : ""}
  <details><summary>全链路未解析 · ${g.Gaps?.length || 0}</summary>${(g.Gaps || []).map((x) => `<button class="next" data-gap="${x.From}">${esc(nodes[x.From].Name)} L${x.Line} · ${esc(x.Name)} · ${esc(x.Reason)}</button>`).join("")}</details>
  ${g.Warnings?.length ? "<details><summary>扫描警告</summary>" + esc(g.Warnings.join("\n")) + "</details>" : ""}`;
     q("#evidence").scrollTop = 0;
+    q("[data-reverse]").onclick = () =>
+      openCallers({ index: n.Root, path: n.Path, name: n.Name, line: n.Line });
+    if (edge?.RPC)
+      q("[data-rpc]").onclick = () => openCallers({ rpc: edge.RPC });
     q("[data-source]").onclick = async () => {
       const pre = q("#evidence pre");
       if (!pre.hidden) {

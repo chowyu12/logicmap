@@ -167,6 +167,48 @@ async fn trace_api(
         &roots,
     )
 }
+#[tauri::command]
+async fn api_callers(
+    state: tauri::State<'_, Roots>,
+    rpc: Option<String>,
+    name: Option<String>,
+    index: Option<usize>,
+    path: Option<String>,
+    line: Option<usize>,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    if roots.is_empty() {
+        return Err("请重新打开工作区".into());
+    }
+    match (rpc, name, index, path, line) {
+        (Some(method), None, None, None, None) => {
+            run(&["api", "callers", "-json", "-rpc", &method], &roots)
+        }
+        (None, Some(func), None, None, None) => {
+            run(&["api", "callers", "-json", "-func", &func], &roots)
+        }
+        (None, Some(func), Some(i), Some(file), Some(n)) => {
+            checked_go_file(roots.get(i).ok_or("请刷新工作区")?, &file)?;
+            run(
+                &[
+                    "api",
+                    "callers",
+                    "-json",
+                    "-func",
+                    &func,
+                    "-root",
+                    &i.to_string(),
+                    "-file",
+                    &file,
+                    "-line",
+                    &n.to_string(),
+                ],
+                &roots,
+            )
+        }
+        _ => Err("请选择 gRPC 方法或函数".into()),
+    }
+}
 fn main() {
     tauri::Builder::default()
         .manage(Roots::default())
@@ -175,7 +217,8 @@ fn main() {
             workspace,
             analyze_file,
             trace_calls,
-            trace_api
+            trace_api,
+            api_callers
         ])
         .run(tauri::generate_context!())
         .expect("failed to start LogicMap");

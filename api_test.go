@@ -30,3 +30,14 @@ func TestAPICommands(t *testing.T) {
 		}
 	}
 }
+
+func TestAPICallers(t *testing.T) {
+	var b bytes.Buffer
+	if err := run([]string{"api", "callers", "-func", "CreateOrder", "-file", "sample/order.go", "-json", "."}, &b); err != nil {
+		t.Fatal(err)
+	}
+	var g analysis.CallerReport
+	if err := json.Unmarshal(b.Bytes(), &g); err != nil || len(g.Matches) != 1 || g.Matches[0].Path != "/orders" {
+		t.Fatal(err, b.String())
+	}
+}

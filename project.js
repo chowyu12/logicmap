@@ -1,3 +1,4 @@
+import { openCallers } from "./callers.js";
 import { openTrace } from "./trace.js";
 import { mount, inHub, backToHub, useIndex } from "./workspace.js";
 import { isTauri } from "@tauri-apps/api/core";
@@ -125,6 +126,16 @@ function load(r, line, root) {
   };
   if (line) {
     const trace = q("#open");
+    const reverse = document.createElement("button");
+    reverse.textContent = "反查 API";
+    trace.before(reverse);
+    reverse.onclick = () =>
+      openCallers({
+        index: root,
+        path: file.Path,
+        name: fn.Name,
+        line: fn.Line,
+      });
     trace.textContent = "追踪调用链";
     trace.onclick = () =>
       openTrace({ index: root, path: file.Path, name: fn.Name, line: fn.Line });
