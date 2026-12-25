@@ -28,28 +28,36 @@ type liveQuery struct {
 	Limit   int
 }
 type liveService struct {
+	Namespace                           string
 	Module, Workload, Image, TagPattern string
 	Keys                                []string
 	Apollo                              liveQuery
 }
 type liveProfile struct {
+	Discovery           *discoveryRules
 	Environment         string
 	Kubernetes, Gateway liveQuery
 	Services            []liveService
 	Hours               int
 }
 type LiveSummary struct {
+	Mappings                map[string]*ServiceMapping `json:",omitempty"`
 	Environment, ObservedAt string
 	Hours, Paths, Routes    int
 	Versions                map[string]string
 	Releases                map[string]string
 }
 type liveRun struct {
-	snapshot *routeSnapshot
-	summary  *LiveSummary
-	profile  liveProfile
-	now      time.Time
-	err      error
+	attempted    map[string]bool
+	downloads    []Download
+	clientRounds int
+	retry        bool
+	rounds       int
+	snapshot     *routeSnapshot
+	summary      *LiveSummary
+	profile      liveProfile
+	now          time.Time
+	err          error
 }
 
 func loadProfile(name string) (liveProfile, error) {
@@ -64,8 +72,13 @@ func loadProfile(name string) (liveProfile, error) {
 		return p, fmt.Errorf("请先在用户配置目录创建仅本人可写的实时配置 %s", file)
 	}
 	data, err := os.ReadFile(file)
-	if err != nil || json.Unmarshal(data, &p) != nil || !profileName.MatchString(p.Environment) || len(p.Services) == 0 || len(p.Services) > 32 || p.Hours < 1 || p.Hours > 168 {
+	if err != nil || json.Unmarshal(data, &p) != nil || !profileName.MatchString(p.Environment) || len(p.Services) == 0 && p.Discovery == nil || len(p.Services) > 32 || p.Hours < 1 || p.Hours > 168 {
 		return p, errors.New("实时配置无效，请检查环境、服务和时间窗口")
+	}
+	if p.Discovery != nil {
+		if err := p.Discovery.validate(); err != nil {
+			return p, err
+		}
 	}
 	seen := map[string]bool{}
 	for _, s := range p.Services {
@@ -121,12 +134,14 @@ func (q liveQuery) read(ctx context.Context, rows any, vars ...string) error {
 }
 
 type workload struct {
+	Namespace string
 	Name      string
 	Images    []string
 	Replicas  int
 	Updated   int `json:"updated_replicas"`
 	Available int `json:"available_replicas"`
 	Metadata  struct {
+		Namespace  string
 		Name       string
 		Generation int
 	}
@@ -254,6 +269,13 @@ func startLive(name string) (*liveRun, error) {
 	now := time.Now().UTC()
 	snap := &routeSnapshot{Environment: p.Environment, ObservedAt: now.Format(time.RFC3339), Deployments: map[string]string{}}
 	run := &liveRun{snapshot: snap, now: now, profile: p, summary: &LiveSummary{Environment: p.Environment, ObservedAt: snap.ObservedAt, Versions: snap.Deployments, Releases: map[string]string{}, Hours: p.Hours}}
+	if p.Discovery != nil {
+		run.summary.Mappings = map[string]*ServiceMapping{}
+		run.attempted = map[string]bool{}
+	}
+	if len(p.Services) == 0 {
+		return run, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	var rows []workload

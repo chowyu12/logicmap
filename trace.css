@@ -336,3 +336,28 @@ body:has(#trace:not(:empty)) #project {
   padding: 7px 10px;
   white-space: nowrap;
 }
+#trace .mappingDialog {
+  width: min(760px, 88vw);
+  max-height: 80vh;
+  padding: 0 24px 20px;
+  border: 1px solid #dae2ef;
+  border-radius: 16px;
+  color: #223452;
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.mappingDialog::backdrop { background: #192a4759; }
+.mappingDialog form {
+  position: sticky;
+  top: 0;
+  background: white;
+  padding: 16px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.mappingDialog article { padding: 12px 0; border-top: 1px solid #e1e8f3; }
+.mappingDialog article span { color: #365ced; margin-left: 12px; font-size: 12px; }
+.mappingDialog small, .mappingDialog p { color: #627799; }
+.mappingDialog article p { color: #a95509; }

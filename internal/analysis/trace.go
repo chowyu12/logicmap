@@ -568,7 +568,12 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 		if o.live.err != nil {
 			return CallGraph{}, o.live.err
 		}
-		graph.Live = o.live.summary
+		if o.live.retry && err == nil {
+			o.live.retry = false
+			return traceLocal(paths, o)
+		}
+		graph.Live = o.live.finalSummary()
+		graph.Downloads = o.live.downloads
 	}
 	return graph, err
 }
@@ -670,6 +675,17 @@ func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallG
 		}, func(line int, name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) })
 	}
 	graph.missing(r)
+	if o.live != nil && o.live.profile.Discovery != nil && !nested {
+		if err := o.live.discover(&graph, queue, r.http.config); err != nil {
+			return graph, err
+		}
+		if !o.live.retry && !o.FetchDeps {
+			o.live.fillClients(graph.MissingModules)
+		}
+		if o.live.retry {
+			return graph, nil
+		}
+	}
 	if o.Logic {
 		graph.overview()
 		graph.Flow = buildFlow(&graph, queue, r)

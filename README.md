@@ -457,6 +457,49 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
 - 网关收到本次调用链中已配置模块的静态路径与主机。占位符 `{{from}}`、`{{to}}` 是 Unix 秒，时间窗口 1–168 小时。`{{hosts}}` 和 `{{paths}}` 是带单引号的 SQL 列表，`{{hostTerms}}` 是 JSON 字符串内以 or 连接的双引号主机词组。返回按 host、method、path、service 聚合的记录，另含正整数 hits。service 对应仓库目录名。可用 limit 防止截断的结果被当作唯一目标。
 - 每次实时追踪查询配置中列出的服务，只对匹配的基址和路径查询网关。命令失败、发布未完成或数据不完整时会提示错误，可以重试或切回源码分析。没有网关命中时保留配置或源码候选。JSON 的 Live 提供时间、版本、发布和路由计数。`-live` 与 `-http-config` 互斥。
 
+#### 按调用链自动发现服务
+
+使用一份环境配置即可替代逐个填写的 `services`。App 点击「实时追踪」后打开「服务映射」，可查看工作负载、命名空间、镜像提交、Apollo 应用及其配置文件、基址项和 HTTP 路由。CLI 的 `-live default -db` 和服务总览 HTML 也展示映射。完整 JSON 使用 `Live.Mappings`，可按以下方式查看。
+
+```sh
+./bin/logicmap api trace POST /reports -live default -logic -json ./workspace |
+  jq '{services:.Live.Mappings, routes:[.ServiceFlow.Nodes[]? | select(.HTTP) | .HTTP.Route]}'
+```
+
+下例保留环境级规则，工具名称均为示意。把 `default.json` 放到上述用户配置目录，换成已授权的只读数据源。也可以保留旧的手工模式，使用不同配置名进行对照。
+
+```json
+{
+  "environment": "prod",
+  "hours": 24,
+  "kubernetes": {
+    "command": ["/usr/local/bin/kubectl", "--context", "prod", "get", "deployments", "-A", "-l", "app in ({{modules}})", "-o", "json"],
+    "rows": "items"
+  },
+  "discovery": {
+    "modulePrefix": "example.org/",
+    "workload": "prod-{{module}}",
+    "tagPattern": "^release-([a-f0-9]{7,40})$",
+    "appKeys": ["apollo.app.id", "app.id"],
+    "fetchMissing": true,
+    "apollo": {
+      "command": ["/opt/bin/read-release", "prod", "{{app}}", "application"],
+      "rows": "releases"
+    }
+  },
+  "gateway": {
+    "command": ["/opt/bin/query-access", "--from", "{{from}}", "--to", "{{to}}", "--hosts", "{{hosts}}", "--paths", "{{paths}}"],
+    "rows": "results",
+    "limit": 100
+  }
+}
+```
+
+1. 从入口和可达 gRPC 实现定位所属 Go 模块，限定在 `modulePrefix` 范围内。以除去主版本后缀的模块短名生成 `{{modules}}` 列表，按 `workload` 模板和镜像仓库末段精确匹配。跨命名空间同名、多个镜像、发布未完成等情况会标记待核实。正式与灰度版本需在工作负载模板或数据源选择器中区分。
+2. 按镜像提交复用或下载部署源码，重新追踪新增下游。工作区内的服务继续分析本地代码，并单独注明集群版本。自动发现最多处理 64 个模块、3 轮部署版本。启用 `fetchMissing` 会通过本机 Go 额外获取范围内缺失的精确客户端版本，最多 3 轮、12 个版本。
+3. 按 `appKeys` 优先级查找模块内环境配置，包括根目录、config、configs、etc、conf。每个键先查所选环境，再查通用文件，键名区分大小写。用唯一的应用标识替换 `{{app}}` 查询生效发布。只提取调用链中实际引用的 HTTP 基址键。
+4. 将解析到的主机和静态路径交给网关聚合查询。没有发现适用的 HTTP 路径时跳过网关。聚合结果按主机、方法、路径和目标服务核对。命中说明这条路由存在，无法证明某次入口请求实际走过该分支。
+
 ### 核对部署版本与 HTTP 网关路由
 
 默认沿工作区和 go.mod 分析。调用方引用的客户端版本可能早于服务端部署。App 在调用链顶部点击「导入路由快照」，选择单环境 JSON 或 YAML。「取消部署快照」恢复默认。快照在当前工作区会话内生效，重新打开目录后需重新选择。
