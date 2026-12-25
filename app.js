@@ -1,3 +1,4 @@
+import {openLabel,openProject,viewing} from './project.js'
 import './style.css'
 import data from './data.json'
 import {createIcons,Blocks,GitBranch,ChevronsUpDown,PanelLeft,Search,Workflow,CodeXml,GitCompareArrows,ShoppingBag,Wallet,Boxes,ChevronDown,ChevronRight,Play,Square,ShieldCheck,Calculator,Ticket,PackageCheck,Database,Radio,Check,OctagonX,ArrowRight,ArrowDown,Plus,Minus,Scan,LocateFixed,Copy,X,FileCode2,CornerDownRight,Waypoints,Maximize2,Minimize2,CheckCircle2,Undo2} from 'lucide'
@@ -48,7 +49,7 @@ function render(reset=false){
  build()
  let [group,name,fn,path]=flows[index]
  $('header').innerHTML=`<strong><span class="logo">${icon('blocks')}</span>LogicMap</strong>${btn('side',icon('panel-left'),'','切换目录')}<b class="sep"></b><span class="crumb">${group} ${icon('chevron-right')} <b>${name}</b></span><nav>${['业务流程','源码','版本对比'].map((t,i)=>btn('mode'+i,icon(['workflow','code-xml','git-compare-arrows'][i])+t,mode===i?'active':'')).join('')}</nav>${btn('search',icon('search')+'搜索 <kbd>⌘ K</kbd>','search')}<span class="avatar">YU</span>`
- $('aside').innerHTML=`<div class="repo"><span>Go</span><div><b>commerce-api</b><small>${icon('git-branch')} ${version?'base':'main'}</small></div></div><div class="cap">业务目录</div>`+
+ $('aside').innerHTML=`<div class="repo"><span>Go</span><div><b>commerce-api</b><small>${icon('git-branch')} ${version?'base':'main'}</small></div></div><div class="projectOpen"><button class="primary" data-a="open">${openLabel}</button></div><div class="cap">业务目录</div>`+
  [...new Set(flows.map(f=>f[0]))].map((g,j)=>btn('group'+j,icon(fold.has(j)?'chevron-right':'chevron-down')+icon(flows.find(f=>f[0]===g)[4])+g,'group')+(fold.has(j)?'':flows.map(([a,b],i)=>a===g?btn('flow'+i,'<em>POST</em>'+b,'item '+(i===index?'chosen':'')):'').join(''))).join('')+
  `<footer><span></span>本地示例 · 4 个接口</footer>`
  $('section').innerHTML=`<div><h2>${name}</h2><div class="route"><em>POST</em>${path}</div></div>`+(mode===2?`<div class="switch">${btn('base','base',version?'chosen':'')}${icon('arrow-right')}${btn('main','main',version?'':'chosen')}<b class="green">${index?'无变更':'+2 节点'}</b></div>`:mode===0?btn(trace?'stop':'run',icon(trace?'square':'play')+(trace?'退出模拟':'模拟执行'),'primary'):'')
@@ -141,6 +142,7 @@ document.onclick=async e=>{
  const el=e.target.closest('[data-a]');if(!el)return
  const [a,v,w]=el.dataset.a.split(':')
  const i=+a.at(-1)
+ if(a==='open'){stop();render();return openProject()}
  if(a==='search')return search()
  if(a==='copy'){
  let n=find(selected);await navigator.clipboard.writeText(snap.Source.slice(n.Line-1,n.End).join('\n'));el.innerHTML=icon('check');refresh();return
@@ -182,6 +184,7 @@ view.onwheel=e=>{
  else{x-=e.deltaX;y-=e.deltaY;transform()}
 }
 window.onkeydown=e=>{
+ if(viewing())return
  if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();search()}
  if(e.key==='Escape'&&!dialog.open){stop();document.body.classList.remove('full');render(true)}
 }

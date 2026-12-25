@@ -3,3 +3,13 @@ dist/
 data.json
 LogicMap.html
 .DS_Store
+
+/src-tauri/target/
+/src-tauri/binaries/
+/src-tauri/gen/
+/bin/
+/src-tauri/icons/*
+!/src-tauri/icons/icon.png
+!/src-tauri/icons/icon.ico
+!/src-tauri/icons/icon.icns
+/report.json

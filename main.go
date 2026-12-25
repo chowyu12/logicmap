@@ -2,80 +2,67 @@ package main
 
 import (
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"flag"
+	"fmt"
+	"github.com/chowyu12/logicmap/internal/analysis"
+	"io"
 	"os"
-	"strconv"
-	"strings"
 )
 
-type Step struct {
-	Name      string
-	Line, End int
-	Neg       bool
-	Branch    []Step
-}
-type Snapshot struct {
-	Source []string
-	Flows  map[string][]Step
-}
-
-func analyze(path string) Snapshot {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		panic(err)
+func run(args []string, w io.Writer) error {
+	const usage = "logicmap analyze [-json] [-func Name] [Go 文件或目录，默认当前目录]"
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(w, usage)
+		return nil
 	}
-	fs := token.NewFileSet()
-	f, err := parser.ParseFile(fs, path, src, 0)
-	if err != nil {
-		panic(err)
+	if args[0] != "analyze" {
+		return fmt.Errorf("用法: %s", usage)
 	}
-	snap := Snapshot{strings.Split(string(src), "\n"), map[string][]Step{}}
-	var walk func(*ast.BlockStmt) []Step
-	walk = func(b *ast.BlockStmt) []Step {
-		var out []Step
-		for _, stmt := range b.List {
-			n := Step{Line: fs.Position(stmt.Pos()).Line, End: fs.Position(stmt.End()).Line}
-			switch v := stmt.(type) {
-			case *ast.IfStmt:
-				if v.Else != nil || v.Init != nil {
-					panic("unsupported if")
+	flags := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	output := flags.Bool("json", false, "输出包含源码的 JSON 报告")
+	name := flags.String("func", "", "按函数名筛选")
+	if err := flags.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 1 {
+		return fmt.Errorf("用法: %s", usage)
+	}
+	path := "."
+	if flags.NArg() == 1 {
+		path = flags.Arg(0)
+	}
+	report, err := analysis.Scan(path, *name)
+	if err != nil {
+		return err
+	}
+	if *output {
+		return json.NewEncoder(w).Encode(report)
+	}
+	for _, msg := range report.Warnings {
+		fmt.Fprintln(os.Stderr, msg)
+	}
+	for _, file := range report.Files {
+		for _, f := range file.Functions {
+			fmt.Fprintf(w, "%s:%d  %s  (%d 节点)\n", file.Path, f.Line, f.Name, len(f.Nodes))
+			if *name != "" {
+				fmt.Fprintf(w, "  入口 #%d\n", f.Entry)
+				for i, n := range f.Nodes {
+					fmt.Fprintf(w, "  #%d L%d [%s] %s\n", i, n.Line, n.Kind, n.Text)
 				}
-				cond := v.Cond
-				if u, ok := cond.(*ast.UnaryExpr); ok && u.Op == token.NOT {
-					n.Neg = true
-					cond = u.X
+				for _, e := range f.Edges {
+					fmt.Fprintf(w, "  #%d → #%d %s\n", e.From, e.To, e.Label)
 				}
-				n.Name = cond.(*ast.CallExpr).Fun.(*ast.SelectorExpr).Sel.Name
-				n.Branch = walk(v.Body)
-			case *ast.ExprStmt:
-				n.Name = v.X.(*ast.CallExpr).Fun.(*ast.SelectorExpr).Sel.Name
-			case *ast.ReturnStmt:
-				n.Name, err = strconv.Unquote(v.Results[0].(*ast.BasicLit).Value)
-				if err != nil {
-					panic(err)
-				}
-			default:
-				panic("unsupported statement")
 			}
-			out = append(out, n)
-		}
-		return out
-	}
-	for _, d := range f.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok {
-			snap.Flows[fn.Name.Name] = walk(fn.Body)
 		}
 	}
-	return snap
+	return nil
 }
 func main() {
-	data, err := json.Marshal([]Snapshot{analyze("sample/order.go"), analyze("sample/order.go.base")})
-	if err != nil {
-		panic(err)
-	}
-	if err = os.WriteFile("data.json", data, 0644); err != nil {
-		panic(err)
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

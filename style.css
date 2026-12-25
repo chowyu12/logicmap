@@ -93,3 +93,31 @@ dialog button{width:100%;justify-content:start;padding:12px}
 @media(max-width:1100px){.crumb,.sep{display:none}aside{width:186px}.item{padding-left:17px}}
 @media(max-width:900px){body:not(.noSide) aside,.search kbd,.avatar{display:none}.noSide:not(.full) aside{display:block;position:absolute;height:100%;z-index:4}.search{width:auto}nav button{padding:6px}header{gap:5px}}
 @media(max-width:700px){article,strong,.search svg{display:none}nav{font-size:12px}section{padding:12px}.switch{gap:1px}.switch b{display:none}header{padding:0 7px}}
+.projectOpen{margin:16px 6px}.projectOpen button{width:100%}
+.loading:after{content:'请选择目录 · 正在等待分析结果…';position:fixed;inset:0;background:#f8faffdd;display:grid;place-items:center;z-index:30}
+#project:not(:empty){position:fixed;inset:0;background:white;z-index:10}
+.workspace{display:flex;height:calc(100dvh - 62px)}
+#demo{margin-left:auto}
+.filter{display:flex;align-items:center;padding:10px 5px}
+.filter input{margin:0;min-width:0}
+#functions button{height:auto;display:block;text-align:left;padding:10px;overflow:hidden}
+#functions b,#functions small,.box b,#project .next span,#project h2,#project header>b{display:block;width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#project header>b{width:auto;max-width:24vw}
+#project section>div{min-width:0;overflow:auto}
+#project section small{white-space:nowrap}
+#canvas{flex:1;position:relative;overflow:hidden;background:radial-gradient(#dce2ee .9px,transparent 1px) #f8fafe;background-size:18px 18px;cursor:grab;touch-action:none}
+#graph{position:absolute;transform-origin:0 0}
+.box{display:block;width:222px;height:62px;padding:7px 12px}
+.box b{font:13px var(--mono)}
+.box small{width:fit-content;margin:0 0 6px;padding:2px 5px;border-radius:4px;font-size:11px}
+#project pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 var(--mono);max-height:140px;overflow:auto}
+#project .snippet{position:relative;max-height:44vh;padding:10px 0}
+#project .hl{background:#dfebff}
+#project [data-node]{cursor:pointer}
+#project .line[data-node]:hover{background:#fff0cf}
+#project .line{padding-right:12px}
+#project .next{text-align:left}
+#project [hidden]{display:none}
+#project aside,#project article{display:block}
+#project article{width:clamp(310px,28vw,530px)}
+body:has(#project:not(:empty)) > :is(header,#layout){visibility:hidden}
