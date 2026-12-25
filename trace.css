@@ -147,3 +147,67 @@ body:has(#trace:not(:empty)) #project {
   margin: 18px 0;
   color: #7e5b29;
 }
+.tracePath .tabs button {
+  font-size: 13px;
+  padding: 6px 11px;
+}
+#steps:has(.treeRow) {
+  padding: 16px;
+}
+.treeHead {
+  display: flex;
+  align-items: center;
+}
+#trace [data-fold] {
+  width: 24px;
+  flex-shrink: 0;
+  color: #3566e6;
+  font-size: 18px;
+}
+#trace [data-fold][aria-expanded="false"] {
+  transform: rotate(-90deg);
+}
+.twigs {
+  border-left: 1px solid #cbd7ee;
+  margin-left: 12px;
+  padding-left: 8px;
+}
+.treeRow,
+.boundary {
+  display: block;
+  text-align: left;
+  flex: 1;
+  background: white;
+  border: 1px solid var(--line);
+  padding: 9px 12px;
+  margin: 3px 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.treeRow b,
+.boundary {
+  font: 600 12px/1.5 var(--mono);
+}
+.treeRow.selected {
+  background: #ecf2ff;
+  border-color: var(--blue);
+  color: #254ec6;
+}
+.twigs > .treeRow,
+.boundary,
+#steps > .treeRow {
+  margin-left: 24px;
+  width: calc(100% - 24px);
+}
+.treeRow[data-branch="-1"] {
+  margin-left: 0;
+}
+#trace .treeRow small {
+  margin-top: 2px;
+}
+.boundary {
+  color: #7e541a;
+  background: #fffaef;
+  border-radius: 7px;
+}

@@ -146,3 +146,48 @@ func alt(){pb.RegisterCatalogServer(nil,&second{})}`})
 		t.Fatal(g, err)
 	}
 }
+
+func TestImportedGlobalClients(t *testing.T) {
+	roots, o := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"routes.go": `package web
+ import service "example.org/worker/adapter"
+ func mount(r Router){r.POST("/transfer",Transfer);r.GET("/shadow",Shadow)}
+ func Transfer(){service.Default.Fetch(); service.Writer.Save(); service.Other.Save()}
+ func Shadow(){service:=struct{}{};service.Default.Fetch()}
+ `})
+	writeFixture(t, roots[2], map[string]string{"adapter/client.go": `package adapter
+ import sdk "example.org/outside"
+ type Reader interface{Fetch()}
+ var Default Reader
+ var _ Reader = (*reader)(nil)
+ type reader struct{remote *sdk.Client}
+ func(r *reader)Fetch(){r.remote.Read()}
+ type wrong struct{}
+ func(*wrong)Fetch(){}
+ type writer struct{}
+ func(*writer)Save(){}
+ func makeWriter()*writer{return &writer{}}
+ var Writer=makeWriter()
+ type Saver interface{Save()}
+ var Other Saver = &writer{}
+ `})
+	o.Func = "Transfer"
+	g, err := Trace(roots, o)
+	if err != nil || len(g.Edges) != 3 || len(g.Gaps) != 1 {
+		t.Fatal(err, g)
+	}
+	for i, e := range g.Edges {
+		want := []string{"(*reader).Fetch", "(*writer).Save", "(*writer).Save"}[i]
+		if g.Nodes[e.To].Name != want || e.Candidate != (i != 1) {
+			t.Fatal(e, g.Nodes)
+		}
+	}
+	if gap := g.Gaps[0]; gap.Name != "Read" || gap.Reason != "工作区外 · example.org/outside.Client" {
+		t.Fatal(gap)
+	}
+	o.Func = "(*reader).Fetch"
+	report, err := Callers(roots, "", o)
+	if err != nil || len(report.Matches) != 1 || report.Matches[0].Path != "/transfer" || !report.Matches[0].Candidate {
+		t.Fatal(err, report)
+	}
+}

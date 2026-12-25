@@ -46,15 +46,16 @@ type CallGraph struct {
 	Truncated    bool
 }
 type unit struct {
-	root, repo int
-	name       string
-	files      []*source
-	funcs      map[string][]*method
-	fields     map[string]map[string]typeExpr
-	aliases    map[string]typeExpr
-	interfaces map[string]bool
-	factories  map[string][]*method
-	globals    map[string]typeExpr
+	root, repo      int
+	name            string
+	files           []*source
+	funcs           map[string][]*method
+	fields          map[string]map[string]typeExpr
+	aliases         map[string]typeExpr
+	interfaces      map[string]bool
+	factories       map[string][]*method
+	globals         map[string]typeExpr
+	implementations map[string][]typeExpr
 }
 type source struct {
 	*unit
@@ -165,6 +166,7 @@ func (r *resolver) load(u *unit) {
 	}
 	u.funcs = map[string][]*method{}
 	u.globals = map[string]typeExpr{}
+	u.implementations = map[string][]typeExpr{}
 	u.fields = map[string]map[string]typeExpr{}
 	u.aliases = map[string]typeExpr{}
 	u.interfaces = map[string]bool{}
@@ -207,6 +209,16 @@ func (r *resolver) load(u *unit) {
 				for _, spec := range d.Specs {
 					if v, ok := spec.(*ast.ValueSpec); ok {
 						for i, id := range v.Names {
+							// Explicit interface checks and typed package initializers
+							// provide evidence even when no constructor returns the interface.
+							if key := ident(v.Type); key != "" && i < len(v.Values) {
+								if impl := implementationType(v.Values[i]); impl != nil {
+									u.implementations[key] = append(u.implementations[key], typeExpr{f, impl})
+								}
+							}
+							if id.Name == "_" {
+								continue
+							}
 							if v.Type != nil {
 								u.globals[id.Name] = typeExpr{f, v.Type}
 							} else if i < len(v.Values) {
@@ -239,6 +251,27 @@ func (r *resolver) load(u *unit) {
 		}
 	}
 }
+func implementationType(expr ast.Expr) ast.Expr {
+	switch v := bare(expr).(type) {
+	case *ast.CompositeLit:
+		return v.Type
+	case *ast.CallExpr:
+		if len(v.Args) == 1 {
+			if ident(v.Fun) == "new" {
+				return v.Args[0]
+			}
+			if ident(v.Args[0]) == "nil" {
+				if paren, ok := v.Fun.(*ast.ParenExpr); ok {
+					if ptr, ok := paren.X.(*ast.StarExpr); ok {
+						return ptr.X
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (r *resolver) imports(f *source, id string) []*unit {
 	targets := r.packages[f.imports[id]]
 	for _, p := range targets {
@@ -275,6 +308,21 @@ func (r *resolver) types(f *source, e ast.Expr, depth int) []named {
 
 type env map[string][]named
 
+func (r *resolver) global(u *unit, name string, depth int) []named {
+	r.load(u)
+	global, ok := u.globals[name]
+	if !ok {
+		return nil
+	}
+	switch bare(global.expr).(type) {
+	case *ast.CallExpr, *ast.CompositeLit:
+		// Initializers run in the declaring package, outside caller scope.
+		return r.infer(global.file, global.expr, nil, depth+1)
+	default:
+		return r.types(global.file, global.expr, 0)
+	}
+}
+
 func (r *resolver) infer(f *source, e ast.Expr, vars env, depth int) []named {
 	if depth > 16 {
 		return nil
@@ -284,19 +332,19 @@ func (r *resolver) infer(f *source, e ast.Expr, vars env, depth int) []named {
 		if values, ok := vars[v.Name]; ok {
 			return values
 		}
-		if global, ok := f.globals[v.Name]; ok {
-			switch bare(global.expr).(type) {
-			case *ast.CallExpr, *ast.CompositeLit:
-				return r.infer(global.file, global.expr, vars, depth+1)
-			default:
-				return r.types(global.file, global.expr, 0)
-			}
-		}
-		return nil
+		return r.global(f.unit, v.Name, depth)
 	case *ast.CompositeLit:
 		return r.types(f, v.Type, 0)
 	case *ast.SelectorExpr:
 		var out []named
+		if id, ok := v.X.(*ast.Ident); ok && f.imports[id.Name] != "" {
+			if _, local := vars[id.Name]; !local {
+				for _, pkg := range r.imports(f, id.Name) {
+					out = append(out, r.global(pkg, v.Sel.Name, depth)...)
+				}
+				return out
+			}
+		}
 		for _, base := range r.infer(f, v.X, vars, depth+1) {
 			if field, ok := base.pkg.fields[base.name][v.Sel.Name]; ok {
 				out = append(out, r.types(field.file, field.expr, 0)...)
@@ -397,6 +445,13 @@ func (r *resolver) concrete(t named) []named {
 		return []named{t}
 	}
 	var out []named
+	for _, binding := range t.pkg.implementations[t.name] {
+		for _, impl := range r.types(binding.file, binding.expr, 0) {
+			if !impl.pkg.interfaces[impl.name] && !slices.Contains(out, impl) {
+				out = append(out, impl)
+			}
+		}
+	}
 	for _, factory := range t.pkg.factories[t.name] {
 		r.walk(factory, func(n ast.Node, vars env) {
 			ret, ok := n.(*ast.ReturnStmt)
@@ -580,7 +635,38 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 			gap(sel.Sel.Name, "客户端构造函数不在工作区")
 		}
 		if len(targets) == 0 && isSel && f.imports[ident(sel.X)] == "" {
+			if typ := r.externalField(f, sel.X, vars); typ != "" {
+				gap(sel.Sel.Name, "工作区外 · "+typ)
+				return
+			}
 			gap(sel.Sel.Name, "接收者或方法未解析")
 		}
 	})
+}
+
+// externalField identifies the boundary of a typed dependency without
+// inventing an implementation for a package missing from the workspace.
+func (r *resolver) externalField(f *source, recv ast.Expr, vars env) string {
+	field, ok := recv.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	owners := r.infer(f, field.X, vars, 0)
+	if len(owners) != 1 {
+		return ""
+	}
+	owner := owners[0]
+	info, ok := owner.pkg.fields[owner.name][field.Sel.Name]
+	if !ok {
+		return ""
+	}
+	typ, ok := bare(info.expr).(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	pkg := info.file.imports[ident(typ.X)]
+	if pkg == "" || len(r.packages[pkg]) != 0 {
+		return ""
+	}
+	return pkg + "." + typ.Sel.Name
 }
