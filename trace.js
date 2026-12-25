@@ -55,6 +55,7 @@ function render(g) {
     if (!parents.has(e.To) && e.To !== 0) parents.set(e.To, e);
   const repo = (n) => {
     const r = g.Repositories[n.Repo];
+    if (r.Cached) return "Go 缓存 · " + r.Modules[0].Name.split("/").at(-1);
     return r.Path === "." ? g.Roots[n.Root] : r.Path;
   };
   const where = (n) => esc(g.Roots[n.Root] + "/" + n.Path + ":" + n.Line);
@@ -207,6 +208,13 @@ function render(g) {
         return;
       }
       pre.hidden = false;
+      if (g.CacheSource?.[idx]) {
+        pre.textContent = g.CacheSource[idx]
+          .split("\n")
+          .map((s, i) => String(n.Line + i) + "  " + s)
+          .join("\n");
+        return;
+      }
       pre.textContent = "读取中…";
       try {
         const r = JSON.parse(

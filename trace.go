@@ -14,6 +14,7 @@ import (
 func trace(args []string, w io.Writer) error {
 	flags := flag.NewFlagSet("trace", flag.ContinueOnError)
 	var o analysis.TraceOptions
+	flags.BoolVar(&o.CacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
 	flags.StringVar(&o.Func, "func", "", "入口函数或方法")
 	flags.StringVar(&o.File, "file", "", "入口文件相对根目录的路径")
 	flags.IntVar(&o.Root, "root", -1, "根目录编号，从 0 开始")
@@ -40,6 +41,7 @@ func writeGraph(w io.Writer, g analysis.CallGraph, jsonMode bool, rpc string) er
 	if jsonMode {
 		return json.NewEncoder(w).Encode(g)
 	}
+	printCacheRoots(w, g.Roots, g.Repositories, g.Nodes, map[int]bool{})
 	for _, warning := range g.Warnings {
 		fmt.Fprintln(w, "警告", warning)
 	}
@@ -118,4 +120,13 @@ func writePaths(w io.Writer, g analysis.CallGraph, match string) error {
 		return fmt.Errorf("未解析到匹配的 gRPC 路径，请去掉 -rpc 查看未解析项")
 	}
 	return nil
+}
+
+func printCacheRoots(w io.Writer, roots []string, repos []analysis.Repository, nodes []analysis.Location, seen map[int]bool) {
+	for _, n := range nodes {
+		if n.Repo < len(repos) && repos[n.Repo].Cached && !seen[n.Root] {
+			fmt.Fprintf(w, "[%d] %s\n", n.Root, roots[n.Root])
+			seen[n.Root] = true
+		}
+	}
 }

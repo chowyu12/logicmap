@@ -225,6 +225,13 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 - `-json` 输出完整图，入口为 `Nodes[0]`。边的 `Line` 是调用点，目标节点的 `Line` 是声明位置。gRPC 边包含 `RPC`、`Descriptor`、`Registration`，能定位生成客户端时还有 `Client`。路径和符号名可能敏感。
 - 默认深度 16，`-depth` 范围 1–64。最多展开 500 个函数，递归和重复调用共用节点。达到边界时检查 `Truncated`。每次追踪重新读取所选目录，入口发生变化后请先刷新索引。
 
+### 下游仓库没有检出时
+
+`api trace`、`trace`、`api callers` 和桌面调用链优先使用工作区源码。若某个已导入的模块不在工作区，分析器会按调用方 `go.mod` 中的 `require` 版本查找本机已解压的 Go 模块缓存，仅补充带有 gRPC 服务描述的模块。查找顺序为环境变量 `GOMODCACHE`、首个 `GOPATH/pkg/mod`、默认的 `~/go/pkg/mod`。全程离线，不会运行项目或下载缺失的依赖。
+
+- 调用树标记「Go 缓存」，节点详情显示模块名、版本和源码。缓存不会增加工作区 HTTP 入口。CLI 的 JSON 用 `Repositories[].Cached` 标记缓存来源，默认不附源码，使用 `-json -cache-source` 可附带缓存中命中的函数源码。
+- 缓存版本只是静态分析依据，未必等于线上部署版本。遇到多个调用方要求不同版本、适用的 `replace` 或缺少指定版本时，分析器跳过该模块的缓存。可直接添加目标源码目录后重新追踪。若缓存仅有客户端和契约，仍需服务注册和实现源码才能继续向下追踪。
+
 ### 如何核对结果
 
 | API 目录中的现象 | 排查方法 |

@@ -37,8 +37,10 @@ func apiCommand(args []string, w io.Writer) error {
 	repo := flags.Int("repo", -1, "限定接口所在仓库编号")
 	jsonMode := flags.Bool("json", false, "输出 JSON")
 	var rpc string
+	var cacheSource bool
 	depth := 16
 	if op == "trace" {
+		flags.BoolVar(&cacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
 		flags.IntVar(&depth, "depth", 16, "最大调用深度")
 		flags.StringVar(&rpc, "rpc", "", "筛选 RPC，* 为全部")
 	}
@@ -64,7 +66,7 @@ func apiCommand(args []string, w io.Writer) error {
 		if *jsonMode && rpc != "" {
 			return fmt.Errorf("-rpc 和 -json 请分别使用")
 		}
-		g, err := analysis.Trace(paths, analysis.TraceOptions{HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
+		g, err := analysis.Trace(paths, analysis.TraceOptions{CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
 		}
@@ -174,6 +176,10 @@ func callers(args []string, w io.Writer) error {
 	fmt.Fprintf(w, "%s · 命中 %d / %d 个 HTTP API · %d 个入口未解析 · %d 处调用未解析\n", target, len(g.Matches), g.TotalAPIs, g.MissingEntries, g.Gaps)
 	for _, warning := range g.Warnings {
 		fmt.Fprintln(w, warning)
+	}
+	seen := map[int]bool{}
+	for _, p := range g.Matches {
+		printCacheRoots(w, g.Roots, g.Repositories, p.Nodes, seen)
 	}
 	for _, p := range g.Matches {
 		fmt.Fprintf(w, "\n%s %s [repo %d]\n", p.Method, p.Path, p.Repo)

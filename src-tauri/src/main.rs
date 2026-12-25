@@ -130,6 +130,7 @@ async fn trace_calls(
         &[
             "trace",
             "-json",
+            "-cache-source",
             "-root",
             &index.to_string(),
             "-file",
@@ -159,6 +160,7 @@ async fn trace_api(
             "api",
             "trace",
             "-json",
+            "-cache-source",
             "-repo",
             &repo.to_string(),
             &method,
@@ -188,7 +190,11 @@ async fn api_callers(
             run(&["api", "callers", "-json", "-func", &func], &roots)
         }
         (None, Some(func), Some(i), Some(file), Some(n)) => {
-            checked_go_file(roots.get(i).ok_or("请刷新工作区")?, &file)?;
+            // Cache indices are virtual. The CLI matches file names only against
+            // its index, never opens a caller-supplied path for this query.
+            if let Some(root) = roots.get(i) {
+                checked_go_file(root, &file)?;
+            }
             run(
                 &[
                     "api",

@@ -29,6 +29,7 @@ type Repository struct {
 	Root    int
 	Path    string
 	Git     bool
+	Cached  bool `json:",omitempty"`
 	Modules []Module
 }
 type Module struct{ Path, Name string }
@@ -138,6 +139,7 @@ type sourceVisitor func(root, repo int, path, pkg string, src []byte, file *ast.
 func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 	w := Workspace{Version: 1}
 	api := newAPIIndex()
+	var cache cachePlan
 	roots, err := Roots(paths)
 	if err != nil {
 		return w, err
@@ -191,6 +193,9 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 				if st.Size() < 4<<20 {
 					if b, e := os.ReadFile(mod); e == nil {
 						s.name = modfile.ModulePath(b)
+						if visitSource != nil {
+							cache.add(p, b)
+						}
 					}
 				}
 				if s.name == "" {
@@ -237,6 +242,9 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 			for _, imp := range f.Imports {
 				if path, e := strconv.Unquote(imp.Path.Value); e == nil {
 					imports[id][path] = true
+					if visitSource != nil {
+						cache.use(s.modRoot, path)
+					}
 				}
 			}
 			file := IndexedFile{Repo: id, Path: rel, Package: f.Name.Name, Generated: ast.IsGenerated(f)}
@@ -258,6 +266,9 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 		}
 	}
 	api.finish(&w)
+	if visitSource != nil {
+		cache.load(&w, visitSource)
+	}
 	// Keep alternative checkouts as candidates; never infer RPCs from an import.
 	for from, paths := range imports {
 		type key struct {

@@ -13,6 +13,7 @@ import (
 )
 
 type TraceOptions struct {
+	CacheSource       bool
 	HTTPMethod, URL   string
 	Repo              int
 	Func, File        string
@@ -35,7 +36,8 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
-	API          *API `json:",omitempty"`
+	CacheSource  map[int]string `json:",omitempty"`
+	API          *API           `json:",omitempty"`
 	Version      int
 	Roots        []string
 	Repositories []Repository
@@ -531,6 +533,12 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	graph.Nodes = append(graph.Nodes, entries[0].loc)
 	for i := 0; i < len(queue); i++ {
 		m := queue[i]
+		if o.CacheSource && ws.Repositories[m.loc.Repo].Cached {
+			if graph.CacheSource == nil {
+				graph.CacheSource = map[int]string{}
+			}
+			graph.CacheSource[i] = m.src.text(m.decl)
+		}
 		if depths[i] >= o.Depth {
 			graph.Truncated = true
 			continue
