@@ -14,7 +14,7 @@ import (
 const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-logic] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api trace METHOD /path [-logic | -flow] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
 logicmap api callers (-rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
 func apiCommand(args []string, w io.Writer) error {
@@ -37,9 +37,10 @@ func apiCommand(args []string, w io.Writer) error {
 	repo := flags.Int("repo", -1, "限定接口所在仓库编号")
 	jsonMode := flags.Bool("json", false, "输出 JSON")
 	var rpc string
-	var cacheSource, logic bool
+	var cacheSource, logic, flow bool
 	depth := 16
 	if op == "trace" {
+		flags.BoolVar(&flow, "flow", false, "导出中文业务流程图（Mermaid，搭配 -json 输出结构化图）")
 		flags.BoolVar(&logic, "logic", false, "整理实现逻辑")
 		flags.BoolVar(&cacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
 		flags.IntVar(&depth, "depth", 16, "最大调用深度")
@@ -64,12 +65,18 @@ func apiCommand(args []string, w io.Writer) error {
 	}
 	paths := flags.Args()
 	if op == "trace" {
+		if flow && rpc != "" {
+			return fmt.Errorf("-flow 不能与 -rpc 同用")
+		}
 		if *jsonMode && rpc != "" {
 			return fmt.Errorf("-rpc 和 -json 请分别使用")
 		}
-		g, err := analysis.Trace(paths, analysis.TraceOptions{Logic: logic, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
+		g, err := analysis.Trace(paths, analysis.TraceOptions{Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
+		}
+		if flow && !*jsonMode {
+			return writeFlow(w, g)
 		}
 		if !*jsonMode {
 			printAPI(w, *g.API, true)

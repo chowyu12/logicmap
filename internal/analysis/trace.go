@@ -26,6 +26,7 @@ type Location struct {
 	Line       int
 }
 type CallEdge struct {
+	pos                              token.Pos
 	From, To, Line                   int
 	Kind                             string
 	Candidate                        bool
@@ -37,6 +38,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	Flow         *BusinessFlow    `json:",omitempty"`
 	Logic        []Implementation `json:",omitempty"`
 	Overview     []int            `json:",omitempty"`
 	CacheSource  map[int]string   `json:",omitempty"`
@@ -588,6 +590,7 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	}
 	if o.Logic {
 		graph.overview()
+		graph.Flow = buildFlow(&graph, queue)
 	}
 	return graph, nil
 }
@@ -602,7 +605,7 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 		}
 		line := f.line(call)
 		gap := func(name, reason string) { miss(line, name, reason) }
-		connect := func(dst *method, e CallEdge) { e.Line = line; add(dst, e) }
+		connect := func(dst *method, e CallEdge) { e.Line = line; e.pos = call.Lparen; add(dst, e) }
 		sel, isSel := bare(call.Fun).(*ast.SelectorExpr)
 		if isSel {
 			receivers := r.infer(f, sel.X, vars, 0)

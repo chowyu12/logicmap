@@ -1,0 +1,182 @@
+import { graphlib, layout } from "@dagrejs/dagre";
+import "./business.css";
+
+const esc = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const hue = (k) =>
+  ({
+    入口: "blue",
+    结束: "green",
+    判断: "gold",
+    循环: "gold",
+    候选: "gold",
+    异常: "red",
+    返回: "green",
+    gRPC: "purple",
+    业务处理: "blue",
+    判定规则: "blue",
+    统计: "blue",
+    待核实: "red",
+  })[k] || "slate";
+
+export function businessChart(host, g, onPick) {
+  const { Nodes, Edges, Entry, Partial } = g.Flow;
+  const links = Nodes.map(() => []);
+  for (const e of Edges || []) links[e.From - 1].push(e);
+  const jumps = Nodes.filter((n) =>
+    ["入口", "业务处理", "gRPC", "判定规则", "统计", "结束"].includes(n.Kind),
+  );
+  host.innerHTML = `<div class="flowTools">
+ <select aria-label="定位流程阶段">${jumps.map((n) => `<option value="${n.ID}">${n.ID} · ${esc(n.Kind)}　${esc(n.Text)}</option>`).join("")}</select>
+ <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
+ <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
+ <div class="flowInfo">${Nodes.length} 个步骤 · ${Nodes.filter((n) => n.Kind === "判断").length} 个判断 · ${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
+  const q = (s) => host.querySelector(s),
+    paper = q(".flowPaper"),
+    space = q(".flowSpace"),
+    plane = q(".flowPlane"),
+    select = q("select");
+  const graph = new graphlib.Graph({ multigraph: true })
+    .setGraph({
+      rankdir: "TB",
+      ranksep: 39,
+      nodesep: 26,
+      edgesep: 16,
+      marginx: 26,
+      marginy: 26,
+      ranker: "tight-tree",
+    })
+    .setDefaultEdgeLabel(() => ({}));
+  plane.innerHTML = Nodes.map(
+    (n) =>
+      `<button class="bizNode ${hue(n.Kind)}" data-node="${n.ID}"><span>${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}<i>L${n.Line}</i></span><b>${esc(n.Text)}</b></button>`,
+  ).join("");
+  const cards = [...plane.children];
+  for (const card of cards)
+    graph.setNode(card.dataset.node, {
+      width: card.offsetWidth,
+      height: card.offsetHeight,
+    });
+  (Edges || []).forEach((e, i) =>
+    graph.setEdge(
+      String(e.From),
+      String(e.To),
+      {
+        width: e.Label ? Math.min(200, e.Label.length * 13 + 16) : 0,
+        height: e.Label ? 20 : 0,
+        labelpos: "c",
+      },
+      String(i),
+    ),
+  );
+  layout(graph);
+  const { width, height } = graph.graph();
+  plane.style.width = width + "px";
+  plane.style.height = height + "px";
+  for (const card of cards) {
+    const p = graph.node(card.dataset.node);
+    card.style.left = p.x - p.width / 2 + "px";
+    card.style.top = p.y - p.height / 2 + "px";
+  }
+  const paths = graph
+    .edges()
+    .map((edge) => {
+      const { points, x, y, width: w } = graph.edge(edge),
+        e = Edges[+edge.name];
+      const color =
+        e.Label === "是" ? "#16886e" : e.Label === "否" ? "#c67737" : "#8194b1";
+      return `<g data-from="${e.From}" data-to="${e.To}"><polyline points="${points.map((p) => p.x + "," + p.y).join(" ")}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#bizArrow)"/>${e.Label ? `<rect x="${x - w / 2}" y="${y - 10}" width="${w}" height="20" rx="7" fill="white"/><text x="${x}" y="${y + 4}" fill="${color}" text-anchor="middle" font-size="12">${esc(e.Label)}</text>` : ""}</g>`;
+    })
+    .join("");
+  plane.insertAdjacentHTML(
+    "afterbegin",
+    `<svg class="bizWires" style="width:${width}px;height:${height}px" aria-hidden="true"><defs><marker id="bizArrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#8194b1"/></marker></defs>${paths}</svg>`,
+  );
+  let scale = 1,
+    active = Entry;
+  function zoom(s, center = true) {
+    const x =
+        (paper.scrollLeft + paper.clientWidth / 2 - space.offsetLeft) / scale,
+      y = (paper.scrollTop + paper.clientHeight / 2) / scale;
+    scale = Math.min(2, Math.max(0.015, s));
+    space.style.width = width * scale + "px";
+    space.style.height = height * scale + "px";
+    plane.style.transform = "scale(" + scale + ")";
+    q('[data-zoom="actual"]').textContent = Math.round(scale * 100) + "%";
+    if (center) {
+      paper.scrollLeft = x * scale + space.offsetLeft - paper.clientWidth / 2;
+      paper.scrollTop = y * scale - paper.clientHeight / 2;
+    }
+  }
+  function focus(id, move = true, notify = true) {
+    active = id;
+    const n = Nodes[id - 1],
+      p = graph.node(String(id));
+    if (move) {
+      if (scale < 0.62) zoom(0.88, false);
+      paper.scrollLeft = p.x * scale - paper.clientWidth / 2;
+      paper.scrollTop = p.y * scale - paper.clientHeight * 0.32;
+    }
+    for (const c of cards) c.classList.toggle("chosen", c === cards[id - 1]);
+    for (const line of plane.querySelectorAll("g"))
+      line.classList.toggle(
+        "lit",
+        +line.dataset.from === id || +line.dataset.to === id,
+      );
+    if (jumps.includes(n)) select.value = String(id);
+    if (notify) onPick(n, links[id - 1], focus);
+  }
+  select.onchange = () => focus(+select.value);
+  host.onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.node) {
+      focus(+b.dataset.node, scale < 0.62);
+      return;
+    }
+    switch (b.dataset.zoom) {
+      case "in":
+        zoom(scale * 1.25);
+        break;
+      case "out":
+        zoom(scale / 1.25);
+        break;
+      case "actual":
+        zoom(1, false);
+        focus(active, true, false);
+        break;
+      case "width":
+        zoom(paper.clientWidth / width, false);
+        paper.scrollTop = 0;
+        break;
+      case "fit":
+        zoom(
+          Math.min(paper.clientWidth / width, paper.clientHeight / height),
+          false,
+        );
+        paper.scrollTop = 0;
+        break;
+    }
+  };
+  paper.onpointerdown = (e) => {
+    if (e.target.closest("button") || e.button !== 0) return;
+    const x = e.clientX + paper.scrollLeft,
+      y = e.clientY + paper.scrollTop;
+    paper.setPointerCapture(e.pointerId);
+    paper.onpointermove = (m) => {
+      paper.scrollLeft = x - m.clientX;
+      paper.scrollTop = y - m.clientY;
+    };
+    paper.onlostpointercapture = () => {
+      paper.onpointermove = null;
+    };
+  };
+  zoom(Math.min(1, Math.max(0.8, paper.clientWidth / width)), false);
+  focus(Entry, true, false);
+  return () => focus(Entry, false);
+}
+export { hue as flowHue };

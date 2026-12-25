@@ -41,3 +41,18 @@ func TestAPICallers(t *testing.T) {
 		t.Fatal(err, b.String())
 	}
 }
+
+func TestFlowExport(t *testing.T) {
+	for _, op := range [][]string{{"api", "trace", "POST", "/orders"}, {"trace", "-func", "CreateOrder"}} {
+		var b bytes.Buffer
+		if err := run(append(op, "-flow", "."), &b); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(b.String(), "flowchart TD\n") || !strings.Contains(b.String(), "库存不足") || !strings.Contains(b.String(), "发布事件") {
+			t.Fatal(b.String())
+		}
+	}
+	if strings.ContainsAny(flowEscape("a\"\n<>]|`#"), "\"\n<>]|`") {
+		t.Fatal("unescaped Mermaid label")
+	}
+}

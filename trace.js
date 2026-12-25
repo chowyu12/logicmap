@@ -1,3 +1,4 @@
+import { businessChart, flowHue } from "./business.js";
 import { openCallers } from "./callers.js";
 import { invoke } from "@tauri-apps/api/core";
 import "./trace.css";
@@ -65,7 +66,7 @@ function render(g) {
   edges.forEach((e, i) => children[e.From].push(i));
   const gapsByNode = nodes.map(() => []);
   for (const gap of g.Gaps || []) gapsByNode[gap.From].push(gap);
-  let view = "logic";
+  let view = g.Flow ? "flow" : "logic";
   let overview = true;
   function logicPanel(idx) {
     const ids = overview ? [...g.Overview] : [idx];
@@ -194,7 +195,7 @@ function render(g) {
     all = !rpc.length;
   layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
- <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small>静态推断</small></div><div id="steps"></div></div>
+ <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small>静态推断</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
   function menu() {
     const term = q("input").value.trim().toLowerCase();
@@ -231,7 +232,30 @@ function render(g) {
     const path = [0, ...trail.map((e) => e.To)];
     for (const el of layer.querySelectorAll("[data-view]"))
       el.classList.toggle("active", el.dataset.view === view);
-    if (view === "logic") {
+    q(".traceLayout").classList.toggle("business", view === "flow");
+    if (view !== "flow") q("#steps").onclick = null;
+    if (view === "flow") {
+      if (!preserve) {
+        const init = businessChart(q("#steps"), g, (item, links, focus) => {
+          goto(parents.get(item.Function), true);
+          const panel = q("#evidence");
+          panel.insertAdjacentHTML(
+            "afterbegin",
+            `<div class="flowTitle ${flowHue(item.Kind)}"><span>步骤 ${item.ID} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
+         <small>${links.length ? "接下来" : "当前路径结束"}</small>
+         ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(g.Flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
+          );
+          for (const button of panel.querySelectorAll("[data-jump]"))
+            button.onclick = () => focus(+button.dataset.jump);
+          panel.querySelector("[data-source]").textContent = "查看对应源码";
+          const src = panel.querySelector("[data-source]"),
+            load = src.onclick;
+          src.onclick = () => highlight(item.Line, load);
+        });
+        init();
+        return;
+      }
+    } else if (view === "logic") {
       if (!preserve) logicPanel(path[active]);
     } else if (view === "tree") showTree(bottom);
     else {
@@ -308,6 +332,20 @@ function render(g) {
       }
     };
   }
+  function highlight(line, load) {
+    const pre = q("#evidence pre");
+    Promise.resolve(load()).then(() => {
+      if (!pre.isConnected) return;
+      const lines = pre.textContent.split("\n");
+      pre.innerHTML = lines
+        .map((s) =>
+          s.startsWith(line + "  ") ? "<mark>" + esc(s) + "</mark>" : esc(s),
+        )
+        .join("\n");
+      const mark = pre.querySelector("mark");
+      if (mark) pre.scrollTop = mark.offsetTop - pre.clientHeight / 3;
+    });
+  }
   q("input").oninput = menu;
   layer.onclick = (e) => {
     const b = e.target.closest("button");
@@ -326,20 +364,7 @@ function render(g) {
 
       goto(parents.get(+d.proof), true);
       q("#steps").scrollTop = pos;
-      const pre = q("#evidence pre");
-      Promise.resolve(q("[data-source]").onclick()).then(() => {
-        if (!pre.isConnected) return;
-        const lines = pre.textContent.split("\n");
-        pre.innerHTML = lines
-          .map((s) =>
-            s.startsWith(d.line + "  ")
-              ? "<mark>" + esc(s) + "</mark>"
-              : esc(s),
-          )
-          .join("\n");
-        const mark = pre.querySelector("mark");
-        if (mark) pre.scrollTop = mark.offsetTop - pre.clientHeight / 3;
-      });
+      highlight(d.line, q("[data-source]").onclick);
       return;
     }
     if (d.view) {
@@ -348,7 +373,7 @@ function render(g) {
         menu();
       }
       view = d.view;
-      overview = active === 0;
+      overview = active === 0 || (view === "logic" && !!q(".flowPaper"));
       draw(true);
       return;
     }

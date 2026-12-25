@@ -1,0 +1,161 @@
+.traceLayout.business {
+  grid-template-columns: minmax(0, 1fr) clamp(302px, 26vw, 410px);
+}
+.business .traceMenu {
+  display: none;
+}
+.business #steps {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.flowTools,
+.flowInfo {
+  background: white;
+  display: flex;
+  align-items: center;
+  padding: 7px 14px;
+  gap: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.flowTools select {
+  font: inherit;
+  color: #344a75;
+  background: #f6f8fe;
+  border: 1px solid var(--line);
+  padding: 6px;
+  border-radius: 7px;
+  width: min(48%, 400px);
+  margin-right: auto;
+  min-width: 80px;
+}
+.flowTools button {
+  font-weight: 600;
+  font-size: 13px;
+}
+.flowInfo {
+  color: #576b8a;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  padding: 10px 16px;
+}
+.flowPaper {
+  position: relative;
+  overflow: auto;
+  flex: 1;
+  cursor: grab;
+  touch-action: none;
+}
+.flowPaper:active {
+  cursor: grabbing;
+}
+.flowSpace {
+  position: relative;
+  margin: auto;
+  overflow: hidden;
+}
+.flowPlane {
+  position: absolute;
+  transform-origin: 0 0;
+}
+.bizWires {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.bizWires .lit polyline {
+  stroke: #3566f6;
+  stroke-width: 3;
+}
+.blue.bizNode,
+.flowTitle.blue {
+  --ink: #285bcc;
+  --wash: #edf3ff;
+}
+.gold.bizNode,
+.flowTitle.gold {
+  --ink: #a65b0d;
+  --wash: #fff6e4;
+}
+.purple.bizNode,
+.flowTitle.purple {
+  --ink: #7042c1;
+  --wash: #f4efff;
+}
+.green.bizNode,
+.flowTitle.green {
+  --ink: #117456;
+  --wash: #e6f8ef;
+}
+.red.bizNode,
+.flowTitle.red {
+  --ink: #b43c3c;
+  --wash: #fff0f0;
+}
+.slate.bizNode,
+.flowTitle.slate {
+  --ink: #556788;
+  --wash: #fff;
+}
+#trace .bizNode {
+  position: absolute;
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  width: 228px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 30%, white);
+  background: var(--wash);
+  padding: 10px 14px;
+  box-shadow: 0 3px 6px #2142740a;
+}
+#trace .bizNode.chosen,
+#trace .bizNode:hover {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px #3566f628;
+}
+.bizNode span,
+.flowTitle span {
+  display: block;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+.bizNode i {
+  float: right;
+  font: 11px var(--mono);
+}
+.bizNode b,
+.flowTitle b {
+  font: 600 14px/1.55 system-ui;
+  color: #203751;
+}
+.flowTitle {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+}
+.flowTitle button {
+  margin-top: 6px;
+  display: block;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.5;
+  background: #ffffffb0;
+  color: #2755be;
+  width: 100%;
+}
+.business #evidence h3 {
+  font-size: 14px;
+  margin-top: 16px;
+}
+.business .panelTitle {
+  padding: 8px 13px;
+}
+.business #evidence .flowTitle small {
+  color: #56627b;
+}
