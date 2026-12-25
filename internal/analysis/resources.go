@@ -26,7 +26,7 @@ func (r Resource) summary() string {
 		return action + " · " + strings.TrimPrefix(r.Key, "&")
 	}
 	if r.System == "HTTP" {
-		return "请求外部 HTTP 服务 · " + r.Operation
+		return strings.TrimSpace("请求外部 HTTP 服务 · " + r.Operation + " " + r.Key)
 	}
 	if action == "" {
 		action = r.Operation
@@ -141,6 +141,13 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 		if strings.TrimSpace(origin) == "net/http" || strings.Contains(origin, "/httprequest") {
 			r.System = "HTTP"
 			r.Operation = strings.ToUpper(name)
+			if name == "PostForm" {
+				r.Operation = "POST"
+			}
+
+			if len(c.Args) > 0 && m.src.imports[ident(sel.X)] == "net/http" {
+				r.Key = httpPath(redisScope{m: m, r: b.resolver}, c.Args[0], 0)
+			}
 			return r
 		}
 	}
@@ -250,7 +257,13 @@ func (b *flowBuilder) discoverResources(mark func(int)) {
 		}
 		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
-				if r := b.clientAt(i, c); r != nil {
+				r := b.clientAt(i, c)
+				if r == nil || r.System == "HTTP" && r.Key == "" {
+					if wrapped := b.httpWrapper(i, c); wrapped != nil {
+						r = wrapped
+					}
+				}
+				if r != nil {
 					b.resources[dbSite{i, c.Lparen}] = r
 					mark(i)
 				}

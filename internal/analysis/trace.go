@@ -15,6 +15,7 @@ import (
 )
 
 type TraceOptions struct {
+	FetchDeps         bool
 	Logic             bool
 	CacheSource       bool
 	HTTPMethod, URL   string
@@ -28,6 +29,7 @@ type Location struct {
 	Line       int
 }
 type CallEdge struct {
+	MissingVersion                   string `json:",omitempty"`
 	VersionNote                      string `json:",omitempty"`
 	pos                              token.Pos
 	From, To, Line                   int
@@ -41,22 +43,24 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
-	ServiceFlow  *BusinessFlow    `json:",omitempty"`
-	StageFlow    *BusinessFlow    `json:",omitempty"`
-	CoreFlow     *BusinessFlow    `json:",omitempty"`
-	Flow         *BusinessFlow    `json:",omitempty"`
-	Logic        []Implementation `json:",omitempty"`
-	Overview     []int            `json:",omitempty"`
-	CacheSource  map[int]string   `json:",omitempty"`
-	API          *API             `json:",omitempty"`
-	Version      int
-	Roots        []string
-	Repositories []Repository
-	Nodes        []Location
-	Edges        []CallEdge
-	Gaps         []Gap
-	Warnings     []string
-	Truncated    bool
+	MissingModules []string         `json:",omitempty"`
+	Downloads      []Download       `json:",omitempty"`
+	ServiceFlow    *BusinessFlow    `json:",omitempty"`
+	StageFlow      *BusinessFlow    `json:",omitempty"`
+	CoreFlow       *BusinessFlow    `json:",omitempty"`
+	Flow           *BusinessFlow    `json:",omitempty"`
+	Logic          []Implementation `json:",omitempty"`
+	Overview       []int            `json:",omitempty"`
+	CacheSource    map[int]string   `json:",omitempty"`
+	API            *API             `json:",omitempty"`
+	Version        int
+	Roots          []string
+	Repositories   []Repository
+	Nodes          []Location
+	Edges          []CallEdge
+	Gaps           []Gap
+	Warnings       []string
+	Truncated      bool
 }
 type unit struct {
 	moduleRoot      string
@@ -313,7 +317,7 @@ func (r *resolver) imports(f *source, id string) []*unit {
 		for _, u := range targets {
 			if alt != "" && u.cacheKey == alt {
 				matched = append(matched, u)
-				r.alternatives[[2]string{f.cacheKey, alt}] = "缺少 " + want + "，入口依赖候选 " + alt
+				r.alternatives[[2]string{f.cacheKey, alt}] = want
 			}
 		}
 	}
@@ -523,7 +527,7 @@ func (r *resolver) matches(o TraceOptions) []*method {
 	}
 	return entries
 }
-func Trace(paths []string, o TraceOptions) (CallGraph, error) {
+func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 	var graph CallGraph
 	if (o.Func == "" && o.HTTPMethod == "") || o.Depth < 1 || o.Depth > 64 {
 		return graph, fmt.Errorf("需要 -func 入口名和 1 到 64 的追踪深度")
@@ -614,7 +618,9 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 			}
 			e.From = i
 			e.To = id
-			if note := r.alternatives[[2]string{m.src.cacheKey, dst.src.cacheKey}]; note != "" {
+			if want := r.alternatives[[2]string{m.src.cacheKey, dst.src.cacheKey}]; want != "" {
+				e.MissingVersion = want
+				note := "缺少 " + want + "，入口依赖候选 " + dst.src.cacheKey
 				e.VersionNote = note
 				e.Candidate = true
 				if !slices.Contains(graph.Warnings, note) {
@@ -625,6 +631,7 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 			graph.Edges = append(graph.Edges, e)
 		}, func(line int, name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) })
 	}
+	graph.missing(r)
 	if o.Logic {
 		graph.overview()
 		graph.Flow = buildFlow(&graph, queue, r)

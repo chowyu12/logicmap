@@ -16,6 +16,7 @@ func trace(args []string, w io.Writer) error {
 	var o analysis.TraceOptions
 	var format flowFormat
 	format.bind(flags)
+	flags.BoolVar(&o.FetchDeps, "fetch-deps", false, "按需下载当前调用链缺少的 go.mod 版本并重新分析")
 	flow := flags.Bool("flow", false, "导出中文业务流程图（Mermaid，搭配 -json 输出结构化图）")
 	flags.BoolVar(&o.Logic, "logic", false, "整理实现逻辑")
 	flags.BoolVar(&o.CacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")

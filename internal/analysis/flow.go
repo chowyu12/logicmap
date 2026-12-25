@@ -21,6 +21,7 @@ type BusinessFlow struct {
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
 type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
+	Accesses                    []FlowNode      `json:",omitempty"`
 	Boundary                    *ClientBoundary `json:",omitempty"`
 	VersionNote                 string          `json:",omitempty"`
 	ServiceLane                 string          `json:",omitempty"`
@@ -123,13 +124,14 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 		}
 	}
 	b.resolver = r
-	g.ServiceFlow = b.serviceProjection(incoming)
+
 	b.keys = &redisIndex{graph: b, ids: map[*method]int{}}
 	for i, m := range methods {
 		b.keys.ids[m] = i
 	}
 	b.discoverQueries(mark)
 	b.discoverResources(mark)
+	g.ServiceFlow = b.serviceProjection(incoming)
 	// Preserve the ordinary Go calls between an HTTP handler and each RPC.
 	for i := 0; i < len(queue); i++ {
 		for _, p := range incoming[queue[i]] {

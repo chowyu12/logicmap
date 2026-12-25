@@ -58,14 +58,20 @@ window.addEventListener(
   },
   true,
 );
-export async function openTrace(entry) {
+export async function openTrace(entry, fetchDeps = false) {
+  if (fetchDeps) traces.clear();
   const id = ++generation;
   const fromAPI = !!entry.method;
-  layer.innerHTML = `<header><strong>调用链</strong><button>返回${fromAPI ? "API 详情" : "函数图"}</button></header><p>正在本地解析工作区中的函数、客户端和服务注册…</p>`;
+  layer.innerHTML = `<header><strong>调用链</strong><button>返回${fromAPI ? "API 详情" : "函数图"}</button></header><p>${fetchDeps ? "正在按 go.mod 下载缺失依赖并重新追踪调用链…" : "正在本地解析工作区中的函数、客户端和服务注册…"}</p>`;
   q("button").onclick = close;
   try {
-    const graph = await loadTrace(fromAPI ? "trace_api" : "trace_calls", entry);
-    if (id === generation) render(graph);
+    const command = fromAPI ? "trace_api" : "trace_calls";
+    const graph = await loadTrace(
+      command,
+      fetchDeps ? { ...entry, fetchDeps: true } : entry,
+    );
+    if (fetchDeps) traces.clear();
+    if (id === generation) render(graph, entry);
   } catch (error) {
     if (id === generation) {
       const message = document.createElement("p");
@@ -88,7 +94,7 @@ function databaseReport(db) {
       ? `<details><summary>${title} · ${values.length}</summary><ul>${values.map((v) => `<li>${esc(v)}</li>`).join("")}</ul></details>`
       : "";
   return `<div class="dbReport">
-   ${db.Tables.map((name, i) => `<button data-db-reverse="${i}">按表反查 API · ${esc(name)}</button>`).join("")}
+   ${db.Tables.map((name, i) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
    ${db.Operation ? `<strong>${esc([db.Engine, db.Operation].filter(Boolean).join(" "))}</strong>` : ""}
  ${group("写入列", db.Writes)}
  ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
@@ -105,7 +111,14 @@ function databaseReport(db) {
    )}
    </div>`;
 }
-function render(g) {
+function render(g, entry) {
+  const missing = g.MissingModules || [],
+    downloads = g.Downloads || [];
+  const failed = downloads.filter((d) => d.Error);
+  const status = downloads
+    .map((d) => d.Module + " · " + (d.Error || "已下载"))
+    .join("\n");
+  const fetchButton = `${downloads.length ? `<small title="${esc(status)}">已下载 ${downloads.length - failed.length}${failed.length ? " · 失败 " + failed.length : ""}</small>` : ""}${missing.length ? `<button data-fetch title="${esc("使用本机 Go 配置联网下载到模块缓存并重算，可能继续下载间接依赖。\n" + missing.join("\n") + "\n" + status)}">${failed.length ? "重试下载" : "下载缺失依赖"} · ${missing.length}</button>` : ""}`;
   const nodes = g.Nodes,
     edges = g.Edges || [],
     rpc = edges.filter((e) => e.Kind === "grpc");
@@ -278,7 +291,7 @@ function render(g) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}<button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -366,7 +379,8 @@ function render(g) {
             panel.insertAdjacentHTML(
               "afterbegin",
               `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>${item.ServiceLane ? `<small>${esc(item.ServiceLane)}${item.Callee ? " → " + esc(item.Callee) + " · " + esc(item.RPC) : ""}</small>` : ""}
-         ${item.Boundary ? `<small>仅定位到客户端调用，未核实传输协议和下游实现。<br>接收者 · ${esc(item.Boundary.Receiver)}<br>声明依赖 · ${esc(item.Boundary.Module)}</small>` : ""}
+         ${(item.Accesses || []).map((a) => `<details open><summary>${esc(a.Text)} · L${a.Line}</summary>${a.Database ? databaseReport(a.Database) : resourceReport(a.Resource)}</details>`).join("")}
+ ${item.Boundary ? `<small>仅定位到客户端调用，未核实传输协议和下游实现。<br>接收者 · ${esc(item.Boundary.Receiver)}<br>声明依赖 · ${esc(item.Boundary.Module)}</small>` : ""}
  ${item.VersionNote ? `<small>${esc(item.VersionNote)}</small>` : ""}
  ${item.Resource ? resourceReport(item.Resource) : item.Database ? databaseReport(item.Database) : ""}
  ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
@@ -385,7 +399,7 @@ function render(g) {
             for (const btn of panel.querySelectorAll("[data-db-reverse]"))
               btn.onclick = () =>
                 openCallers({
-                  table: item.Database.Tables[+btn.dataset.dbReverse],
+                  table: btn.dataset.dbReverse,
                 });
             const opener = panel.querySelector("[data-open-stage]");
             if (opener)
@@ -515,6 +529,7 @@ function render(g) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("fetch" in d) return openTrace(entry, true);
     if ("summary" in d || "logic" in d) {
       view = "logic";
       overview = "summary" in d;

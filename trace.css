@@ -328,3 +328,11 @@ body:has(#trace:not(:empty)) #project {
   font-size: 11px;
   color: #657e9f;
 }
+#trace header button[data-fetch] {
+  margin-left: 0;
+  color: #2151bf;
+  background: #edf3ff;
+  border-radius: 8px;
+  padding: 7px 10px;
+  white-space: nowrap;
+}

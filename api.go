@@ -14,7 +14,7 @@ import (
 const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api trace METHOD /path [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
@@ -39,10 +39,11 @@ func apiCommand(args []string, w io.Writer) error {
 	jsonMode := flags.Bool("json", false, "输出 JSON")
 	var rpc string
 	var format flowFormat
-	var cacheSource, logic, flow bool
+	var fetch, cacheSource, logic, flow bool
 	depth := 16
 	if op == "trace" {
 		format.bind(flags)
+		flags.BoolVar(&fetch, "fetch-deps", false, "按需下载当前调用链缺少的 go.mod 版本并重新分析")
 		flags.BoolVar(&flow, "flow", false, "导出中文业务流程图（Mermaid，搭配 -json 输出结构化图）")
 		flags.BoolVar(&logic, "logic", false, "整理实现逻辑")
 		flags.BoolVar(&cacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
@@ -87,7 +88,7 @@ func apiCommand(args []string, w io.Writer) error {
 		if *jsonMode && rpc != "" {
 			return fmt.Errorf("-rpc 和 -json 请分别使用")
 		}
-		g, err := analysis.Trace(paths, analysis.TraceOptions{Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
+		g, err := analysis.Trace(paths, analysis.TraceOptions{FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
 		}

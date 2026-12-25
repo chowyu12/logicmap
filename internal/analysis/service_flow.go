@@ -97,6 +97,8 @@ func (w *serviceWalk) method(i, next int) int {
 		return next
 	}
 	w.budget--
+	w.stack = append(w.stack, i)
+	defer func() { w.stack = w.stack[:len(w.stack)-1] }()
 	w.active[i] = true
 	defer func() { w.active[i] = false }()
 	body := w.methods[i].decl.Body
@@ -148,6 +150,7 @@ func (w *serviceWalk) invoke(i int, c *ast.CallExpr, next int) int {
 			}
 			method := edge.RPC[strings.LastIndex(edge.RPC, ".")+1:]
 			recv := w.add(edge.To, m.decl, "下游处理", method, body)
+			w.Nodes[recv-1].Accesses = w.serviceAccess(edge.To)
 			w.serviceLane = caller
 			start = w.add(i, c, "gRPC", "调用 "+target, recv)
 			n := &w.Nodes[start-1]

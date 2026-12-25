@@ -117,6 +117,7 @@ async fn analyze_file(
 }
 #[tauri::command]
 async fn trace_calls(
+    fetch_deps: Option<bool>,
     state: tauri::State<'_, Roots>,
     index: usize,
     path: String,
@@ -131,6 +132,11 @@ async fn trace_calls(
             "trace",
             "-json",
             "-cache-source",
+            if fetch_deps.unwrap_or(false) {
+                "-fetch-deps"
+            } else {
+                "-fetch-deps=false"
+            },
             "-logic",
             "-root",
             &index.to_string(),
@@ -146,6 +152,7 @@ async fn trace_calls(
 }
 #[tauri::command]
 async fn trace_api(
+    fetch_deps: Option<bool>,
     state: tauri::State<'_, Roots>,
     method: String,
     url: String,
@@ -162,6 +169,11 @@ async fn trace_api(
             "trace",
             "-json",
             "-cache-source",
+            if fetch_deps.unwrap_or(false) {
+                "-fetch-deps"
+            } else {
+                "-fetch-deps=false"
+            },
             "-logic",
             "-repo",
             &repo.to_string(),
