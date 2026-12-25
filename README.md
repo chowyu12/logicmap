@@ -411,6 +411,37 @@ App 的阶段图借鉴 Archify 工作流的泳道、分支连线和选中路径�
 - 结果是源码候选。可识别的基址配置项会随节点展示。网关重写、运行时配置、动态 SQL 和动态分派可能改变结果。多个匹配不合并表，未命中时保留请求证据。分析不执行 PHP 或访问业务接口。
 - CLI 的 `-db` 汇总访问，JSON 的 `HTTP.Steps` 提供实现位置，`Accesses[].Database.Path` 保留从入口到查询的路径。服务端源码需要加入工作区，下面的依赖下载只补 Go 模块。
 
+### 核对部署版本与 HTTP 网关路由
+
+默认沿工作区和 go.mod 分析。调用方引用的客户端版本可能早于服务端部署。App 在调用链顶部点击「导入路由快照」，选择单环境 JSON 或 YAML。「取消部署快照」恢复默认。快照在当前工作区会话内生效，重新打开目录后需重新选择。
+
+```sh
+./bin/logicmap api trace POST /reports -http-config routes.yaml -flow-services -flow-html ./gateway ./ledger > report.html
+./bin/logicmap api trace POST /reports -http-config routes.yaml -db ./gateway ./ledger
+./bin/logicmap trace -func Reports -http-config routes.yaml -logic -json ./gateway ./ledger
+```
+
+```yaml
+environment: prod
+observedAt: "2026-01-02T00:00:00Z"
+deployments:
+  example.org/billing: v1.2.3
+sources:
+  - module: example.org/billing
+    app_id: billing
+    namespace: application
+    release: 42
+    configurations:
+      ledger.base: https://ledger.example.org
+routes:
+  - {host: ledger.example.org, method: GET, path: /entries, service: ledger, hits: 16}
+```
+
+- 快照最大 2 MiB。只需提供相关配置项和路由聚合记录。工具不会登录配置中心、请求业务接口或执行快照中的命令。请勿将私有快照提交到公共仓库。
+- 可选的 `deployments` 指定 Go 模块在本机模块缓存中的精确部署版本。对于从缓存加载的 gRPC 服务，保留原客户端，只切换同一服务、同一方法的注册实现。版本缺失或描述不匹配时报告缺口。工作区本地模块优先。JSON 的 `Edges[].Deployment` 展示版本差异。
+- 从基址映射的字符串索引提取配置项。优先使用同模块的配置中心快照，再读取模块内的配置文件（如 `config/app-prod.yaml`、`.env.prod`）。按主机含端口、方法和路径精确匹配网关，`service` 填目标仓库目录名。多目标、配置冲突或只有其他主机匹配时不合并数据库访问。
+- `HTTP.Route` 记录配置来源和网关依据。省略 `hits` 表示路由规则，正数表示采样窗口内该路由的观测次数。按路径聚合的次数不等于某个入口的请求量，不能据此证明单次请求执行了某个分支。处理函数和数据表仍由源码静态推断。
+
 ### 按调用链下载缺失依赖
 
 在 App 调用链顶部点击「下载缺失依赖」。悬停可查看缺失的模块及版本。下载完成后，LogicMap 自动重新分析当前入口。点击「下游处理」查看该服务实现可达的 SQL、表名、查询条件、源码依据和外部 HTTP 路径。遇到没有后端源码的 HTTP 接口，追踪停在请求位置，不推断背后的表。

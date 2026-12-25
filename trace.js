@@ -15,10 +15,12 @@ layer.id = "trace";
 document.body.append(layer);
 const q = (s) => layer.querySelector(s);
 let generation = 0;
+let routeFile = "";
 // Scope memoized results to the current workspace snapshot. Coalesce
 // double clicks, evict failures, and bound retained source excerpts.
 const traces = new Map();
 export function resetTraces() {
+  routeFile = "";
   traces.clear();
   close();
 }
@@ -68,7 +70,7 @@ export async function openTrace(entry, fetchDeps = false) {
     const command = fromAPI ? "trace_api" : "trace_calls";
     const graph = await loadTrace(
       command,
-      fetchDeps ? { ...entry, fetchDeps: true } : entry,
+      { ...entry, fetchDeps, httpConfig: routeFile },
     );
     if (fetchDeps) traces.clear();
     if (id === generation) render(graph, entry);
@@ -77,6 +79,12 @@ export async function openTrace(entry, fetchDeps = false) {
       const message = document.createElement("p");
       message.textContent = String(error);
       layer.replaceChildren(q("header"), message);
+      if (routeFile) {
+        const reset = document.createElement("button");
+        reset.textContent = "取消快照，按源码分析";
+        reset.onclick = () => { routeFile = ""; openTrace(entry); };
+        layer.append(reset);
+      }
     }
   }
 }
@@ -117,6 +125,8 @@ function databaseReport(db, reverse = true) {
    </div>`;
 }
 function render(g, entry) {
+  const httpNodes = g.ServiceFlow?.Nodes.filter((n) => n.HTTP) || [];
+  const observed = httpNodes.filter((n) => n.HTTP.Route?.Hits > 0).length;
   const missing = g.MissingModules || [],
     downloads = g.Downloads || [];
   const failed = downloads.filter((d) => d.Error);
@@ -298,7 +308,7 @@ function render(g, entry) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.ServiceFlow?.Nodes.some((n) => n.HTTP) ? " · " + g.ServiceFlow.Nodes.filter((n) => n.HTTP).length + " 条 HTTP 候选" : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}<button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}<button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -390,6 +400,7 @@ function render(g, entry) {
             panel.insertAdjacentHTML(
               "afterbegin",
               `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>${item.ServiceLane ? `<small>${esc(item.ServiceLane)}${item.Callee ? " → " + esc(item.Callee) + " · " + esc(item.RPC || item.Text) : ""}</small>` : ""}
+         ${item.Deployment ? `<small>版本依据 · ${esc(item.Deployment)}</small>` : ""}
          ${httpEvidence(item.HTTP)}
  ${(item.Accesses || []).map((a) => `<details ${item.HTTP ? "" : "open"}><summary>${esc(a.Text)} · L${a.Line}</summary>${a.Database ? databaseReport(a.Database, !item.HTTP) : resourceReport(a.Resource)}</details>`).join("")}
  ${item.Boundary ? `<small>仅定位到客户端调用，未核实传输协议和下游实现。<br>接收者 · ${esc(item.Boundary.Receiver)}<br>声明依赖 · ${esc(item.Boundary.Module)}</small>` : ""}
@@ -542,6 +553,17 @@ function render(g, entry) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("routes" in d) {
+      const snapshot = entry;
+      const select = routeFile ? Promise.resolve("") : invoke("pick_config");
+      select.then((file) => {
+        if (file == null || !b.isConnected) return;
+        routeFile = file;
+        traces.clear();
+        openTrace(snapshot);
+      }).catch((err) => { b.textContent = String(err); });
+      return;
+    }
     if ("fetch" in d) return openTrace(entry, true);
     if ("summary" in d || "logic" in d) {
       view = "logic";

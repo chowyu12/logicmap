@@ -152,6 +152,9 @@ func indexScope(paths []string, visitSource sourceVisitor, target *TraceOptions)
 	w := Workspace{Version: 1}
 	api := newAPIIndex()
 	var cache cachePlan
+	if target != nil && target.routes != nil {
+		cache.deployed = target.routes.Deployments
+	}
 	roots, err := Roots(paths)
 	if err != nil {
 		return w, err

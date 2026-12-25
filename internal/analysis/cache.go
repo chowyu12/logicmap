@@ -19,6 +19,7 @@ import (
 // Consider only requirements imported by the declaring workspace module.
 // Never run Go, download dependencies or select a newer cached version.
 type cachePlan struct {
+	deployed map[string]string
 	modules  map[string]*modfile.File
 	local    map[string]bool
 	versions map[string]bool
@@ -61,6 +62,9 @@ func (p *cachePlan) use(dir, imp string, u *unit) {
 	}
 	key := best.Path + "@" + best.Version
 	p.versions[key] = true
+	if v := p.deployed[best.Path]; v != "" {
+		p.versions[best.Path+"@"+v] = true
+	}
 	u.requires[imp] = key
 }
 

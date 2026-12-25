@@ -21,6 +21,7 @@ type BusinessFlow struct {
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
 type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
+	Deployment                  string          `json:",omitempty"`
 	HTTP                        *HTTPResolution `json:",omitempty"`
 	Accesses                    []FlowNode      `json:",omitempty"`
 	Boundary                    *ClientBoundary `json:",omitempty"`

@@ -10,11 +10,13 @@ import (
 // HTTPResolution is separate from gRPC registrations. A matching path
 // identifies source candidates, not a deployed host.
 type HTTPResolution struct {
+	Route                  *RouteEvidence `json:",omitempty"`
 	Service, Handler, Note string
 	Steps                  []Location
 	Queries                []DatabaseQuery
 }
 type httpIndex struct {
+	config   *redisConfigs
 	paths    []string
 	ws       Workspace
 	r        *resolver
@@ -23,11 +25,11 @@ type httpIndex struct {
 	missing  []string
 }
 
-func (h *httpIndex) lookup(verb, route string) *HTTPResolution {
+func (h *httpIndex) lookup(verb, route, target string) *HTTPResolution {
 	if route == "" {
 		return nil
 	}
-	key := verb + " " + route
+	key := verb + " " + route + " " + target
 	if result, ok := h.resolved[key]; ok {
 		return result
 	}
@@ -35,10 +37,15 @@ func (h *httpIndex) lookup(verb, route string) *HTTPResolution {
 		h.php = indexPHP(h.paths, h.ws)
 	}
 	options := h.php.routes(route)
+	if target != "" {
+		options = slices.DeleteFunc(options, func(m phpMethod) bool { return m.c.service != target })
+	}
 	var apis []API
 	for _, a := range h.ws.APIs {
 		if a.Method == verb && a.Path == route && a.Registration != nil {
-			apis = append(apis, a)
+			if target == "" || h.apiService(a) == target {
+				apis = append(apis, a)
+			}
 		}
 	}
 	result := &HTTPResolution{Note: "未找到可核实的 HTTP 注册或控制器"}
@@ -54,6 +61,13 @@ func (h *httpIndex) lookup(verb, route string) *HTTPResolution {
 	return result
 }
 
+func (h *httpIndex) apiService(a API) string {
+	repo := h.ws.Repositories[a.Repo]
+	if repo.Path == "." {
+		return path.Base(h.ws.Roots[repo.Root])
+	}
+	return path.Base(repo.Path)
+}
 func (h *httpIndex) goRoute(a API) *HTTPResolution {
 	result := &HTTPResolution{Note: "按 HTTP 方法和路径匹配，部署地址待核实"}
 	if a.Entry == nil {
@@ -75,10 +89,7 @@ func (h *httpIndex) goRoute(a API) *HTTPResolution {
 		}
 	}
 	result.Handler = a.Entry.Name
-	result.Service = path.Base(h.ws.Repositories[a.Repo].Path)
-	if result.Service == "." {
-		result.Service = h.ws.Roots[a.Entry.Root]
-	}
+	result.Service = h.apiService(a)
 	result.Steps = []Location{*a.Registration, *a.Entry}
 	seen := map[string]bool{}
 	add := func(n FlowNode) {
@@ -113,9 +124,25 @@ func (b *flowBuilder) resolveHTTP() {
 	if h == nil {
 		return
 	}
-	for _, r := range b.resources {
+	for site, r := range b.resources {
 		if r.System == "HTTP" && r.Key != "" {
-			match := *h.lookup(r.Operation, r.Key)
+			ev := h.route(b.methods[site.id].src, r)
+			target := ""
+			if ev != nil {
+				target = ev.Service
+			}
+			match := *h.lookup(r.Operation, r.Key, target)
+			match.Route = ev
+			if ev != nil {
+				if ev.Status == "网关多目标" || ev.Status == "配置冲突" || ev.Status == "仅其他主机命中" {
+					match = HTTPResolution{Route: ev, Note: "目标未核实，未关联数据库"}
+				}
+				if target != "" && match.Handler != "" {
+					_, extra, _ := strings.Cut(match.Note, "待核实")
+					match.Note = "已按基址、方法和路径匹配服务，处理函数由源码推断" + extra
+				}
+				match.Note += " · " + ev.summary()
+			}
 			if r.BaseKey != "" {
 				match.Note += " · 基址配置项 " + r.BaseKey
 			}
@@ -140,7 +167,7 @@ func (w *serviceWalk) httpCall(i int, c *ast.CallExpr, r *Resource, next int) in
 	recv := w.add(i, c, "HTTP 实现", title, next)
 	server := &w.Nodes[recv-1]
 	server.HTTP = match
-	server.Candidate = true
+	server.Candidate = match.Route == nil || match.Route.Service == ""
 	if len(match.Steps) > 0 {
 		server.Line = match.Steps[0].Line
 		server.EndLine = server.Line
@@ -160,7 +187,7 @@ func (w *serviceWalk) httpCall(i int, c *ast.CallExpr, r *Resource, next int) in
 	start := w.add(i, c, "HTTP", r.Operation+" "+r.Key, recv)
 	n := &w.Nodes[start-1]
 	n.Callee = match.Service
-	n.Candidate = true
+	n.Candidate = server.Candidate
 	resource := *r
 	resource.Path = frame.callPath()
 	n.Resource = &resource

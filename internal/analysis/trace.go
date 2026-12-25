@@ -15,6 +15,8 @@ import (
 )
 
 type TraceOptions struct {
+	HTTPConfig        string
+	routes            *routeSnapshot
 	FetchDeps         bool
 	Logic             bool
 	CacheSource       bool
@@ -29,6 +31,7 @@ type Location struct {
 	Line       int
 }
 type CallEdge struct {
+	Deployment                       string `json:",omitempty"`
 	MissingVersion                   string `json:",omitempty"`
 	VersionNote                      string `json:",omitempty"`
 	pos                              token.Pos
@@ -533,6 +536,14 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 	if (o.Func == "" && o.HTTPMethod == "") || o.Depth < 1 || o.Depth > 64 {
 		return graph, fmt.Errorf("需要 -func 入口名和 1 到 64 的追踪深度")
 	}
+	routes, err := readRoutes(o.HTTPConfig)
+	if err != nil {
+		return graph, err
+	}
+	o.routes = routes
+	if o.HTTPConfig != "" {
+		o.Logic = true
+	}
 	r := newResolver(o)
 	ws, err := indexScope(paths, r.collect, &o)
 	if err != nil {
@@ -543,7 +554,8 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 		if err != nil {
 			return graph, err
 		}
-		r.http = &httpIndex{paths: roots, r: r, ws: ws, resolved: map[string]*HTTPResolution{}}
+		cfg := &redisConfigs{roots: roots, repos: ws.Repositories, env: routes.Environment, local: map[configScope][]configDoc{}}
+		r.http = &httpIndex{config: cfg, paths: roots, r: r, ws: ws, resolved: map[string]*HTTPResolution{}}
 	}
 	return traceIndexed(ws, r, o, false)
 }
@@ -678,7 +690,13 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 							break
 						}
 					}
-					regs := r.registrations(svc.loc)
+					server, note, ok := r.deployedServer(t, svc, sel.Sel.Name)
+					if !ok {
+						gap(rpc, note)
+						connect(nil, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Candidate: true})
+						continue
+					}
+					regs := r.registrations(server.loc)
 					if len(regs) == 0 {
 						connect(nil, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Candidate: len(receivers) > 1})
 						gap(rpc, "未找到可解析的服务注册")
@@ -692,7 +710,7 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 							continue
 						}
 						for _, dst := range targets {
-							connect(dst, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Registration: &reg.loc, Candidate: len(regs) > 1 || len(targets) > 1 || len(receivers) > 1})
+							connect(dst, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Registration: &reg.loc, Deployment: note, Candidate: len(regs) > 1 || len(targets) > 1 || len(receivers) > 1})
 						}
 					}
 				} else if t.pkg.interfaces[t.name] {
