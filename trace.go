@@ -35,6 +35,9 @@ func trace(args []string, w io.Writer) error {
 	if *jsonMode && *rpc != "" {
 		return fmt.Errorf("-rpc 用于文本路径，-json 输出完整调用图，请分别使用")
 	}
+	if format.services && (format.full || format.core || format.db) {
+		return fmt.Errorf("-flow-services 不能与 -flow-core、-flow-full 或 -db 同用")
+	}
 	if format.db && (*flow || format.core || format.full || format.html) {
 		return fmt.Errorf("-db 与流程图选项请分别使用")
 	}
@@ -44,7 +47,7 @@ func trace(args []string, w io.Writer) error {
 	if format.html && (format.full || *jsonMode) {
 		return fmt.Errorf("-flow-html 不能与 -json 或 -flow-full 同用")
 	}
-	*flow = *flow || format.full || format.core || format.html || format.db
+	*flow = *flow || format.full || format.core || format.html || format.db || format.services
 	if *flow && *rpc != "" {
 		return fmt.Errorf("-flow 不能与 -rpc 同用")
 	}

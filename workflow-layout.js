@@ -1,6 +1,53 @@
+// Keep the actual method name intact in source links and navigation.
+export const serviceLabel = (text) =>
+  text.replace(/([a-z0-9])([A-Z])/g, "$1\u200b$2");
+export function workflowRanks(nodes, edges, compact = false) {
+  // Rank the forward DAG. Keep loopbacks in the drawing.
+  const out = nodes.map(() => []),
+    state = [],
+    order = [],
+    rank = nodes.map(() => 0);
+  for (const e of edges) out[e.From - 1].push(e.To - 1);
+  const visit = (i) => {
+    if (state[i]) return;
+    state[i] = 1;
+    for (const j of nodes[i].Kind === "循环" && compact
+      ? [...out[i]].reverse()
+      : out[i])
+      visit(j);
+    order.push(i);
+  };
+  nodes.forEach((_, i) => visit(i));
+  // Keep loop exit paths below the last task, even when the exit is
+  // reachable in just one hop. These constraints are never drawn.
+  if (compact) {
+    const exits = new Map(
+      edges
+        .filter((e) => nodes[e.From - 1].Kind === "循环" && e.Label === "否")
+        .map((e) => [e.From - 1, e.To - 1]),
+    );
+    const index = new Map(order.map((v, i) => [v, i]));
+    for (const e of edges) {
+      const target = exits.get(e.To - 1);
+      if (
+        target !== undefined &&
+        index.get(e.From - 1) < index.get(e.To - 1) &&
+        index.get(target) < index.get(e.From - 1)
+      )
+        out[e.From - 1].push(target);
+    }
+  }
+  const done = new Set();
+  for (const i of order.reverse()) {
+    done.add(i);
+    for (const j of out[i])
+      if (!done.has(j)) rank[j] = Math.max(rank[j], rank[i] + 1);
+  }
+  return rank;
+}
 // Keep Dagre's rank order and branch order, then place each rank in service
 // lanes. Long jumps travel down the lane gutter instead of crossing cards.
-export function workflowLayout(graph, nodes, edges) {
+export function workflowLayout(graph, nodes, edges, compact = false) {
   const groups = new Map();
   function role(n) {
     const name = n.ServiceLane || "入口服务";
@@ -19,7 +66,8 @@ export function workflowLayout(graph, nodes, edges) {
   nodes.forEach(role);
   const lanes = [...groups.values()];
   const pos = (id) => graph.node(String(id));
-  const pitch = Math.max(...nodes.map((n) => pos(n.ID).width)) + 50;
+  const pitch =
+    Math.max(...nodes.map((n) => pos(n.ID).width)) + (compact ? 38 : 50);
   const ranks = new Map();
   for (const node of nodes) {
     const y = pos(node.ID).y;
@@ -28,7 +76,27 @@ export function workflowLayout(graph, nodes, edges) {
   }
   let top = 50;
   const rows = [];
-  for (const [, rank] of [...ranks].sort(([a], [b]) => a - b)) {
+  const ordered = [...ranks].sort(([a], [b]) => a - b).map(([, rank]) => rank);
+  // Pair a single dispatch with its receiver on an otherwise empty row.
+  // Parallel arms retain separate ranks to avoid routing through another card.
+  if (compact) {
+    const calls = new Map(
+      edges.filter((e) => e.Transfer === "call").map((e) => [e.From, e.To]),
+    );
+    for (let i = 1; i < ordered.length; i++) {
+      const a = ordered[i - 1],
+        b = ordered[i];
+      if (
+        a.length === 1 &&
+        b.length === 1 &&
+        calls.get(a[0].ID) === b[0].ID &&
+        role(a[0]) !== role(b[0])
+      )
+        a.push(b.pop());
+    }
+  }
+  for (const rank of ordered) {
+    if (!rank.length) continue;
     const buckets = lanes.map((l) =>
       rank
         .filter((n) => role(n) === l)
@@ -49,7 +117,7 @@ export function workflowLayout(graph, nodes, edges) {
         });
       });
       rows.push({ top, bottom: top + height });
-      top += height + 46;
+      top += height + (compact ? 36 : 46);
     }
   }
   // Give alternative returns their own landing ports on a shared response.
@@ -64,6 +132,22 @@ export function workflowLayout(graph, nodes, edges) {
   const paths = edges.map((e, i) => {
     const a = pos(e.From),
       b = pos(e.To);
+    if (compact && a.row === b.row && e.Transfer === "call") {
+      const dir = Math.sign(b.x - a.x);
+      const x1 = a.x + (dir * a.width) / 2,
+        x2 = b.x - (dir * b.width) / 2;
+      return {
+        points: [
+          { x: x1, y: a.y },
+          { x: x2, y: b.y },
+        ],
+        x: (x1 + x2) / 2,
+        y: a.y,
+        width: 44,
+        label: Math.abs(x2 - x1) > 80 ? "调用" : "",
+        color: "#6542d2",
+      };
+    }
     const start = a.y + a.height / 2,
       end = b.y - b.height / 2;
     const siblings = e.Transfer === "return" ? returns.get(e.To) : null;
@@ -72,9 +156,10 @@ export function workflowLayout(graph, nodes, edges) {
         ? 0.5 - siblings.indexOf(e) / (siblings.length - 1)
         : 0;
     const port = b.x + Math.sign(a.x - b.x) * offset * b.width * 0.48;
-    const y2 = rows[b.row].top - 24 + offset * 16;
+    const y2 =
+      rows[b.row].top - (compact ? 18 : 24) + offset * (compact ? 10 : 16);
     const long = b.row !== a.row + 1;
-    const y1 = long ? rows[a.row].bottom + 22 : y2;
+    const y1 = long ? rows[a.row].bottom + (compact ? 18 : 22) : y2;
     const points = [
       { x: a.x, y: start },
       { x: a.x, y: y1 },
@@ -95,7 +180,9 @@ export function workflowLayout(graph, nodes, edges) {
       e.Transfer === "call"
         ? "gRPC 调用"
         : e.Transfer === "return"
-          ? "返回结果"
+          ? compact
+            ? "返回"
+            : "返回结果"
           : "",
     ]
       .filter(Boolean)

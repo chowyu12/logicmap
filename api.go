@@ -14,7 +14,7 @@ import (
 const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-logic | -db | -flow | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api trace METHOD /path [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
@@ -68,6 +68,9 @@ func apiCommand(args []string, w io.Writer) error {
 	}
 	paths := flags.Args()
 	if op == "trace" {
+		if format.services && (format.full || format.core || format.db) {
+			return fmt.Errorf("-flow-services 不能与 -flow-core、-flow-full 或 -db 同用")
+		}
 		if format.db && (flow || format.core || format.full || format.html) {
 			return fmt.Errorf("-db 与流程图选项请分别使用")
 		}
@@ -77,7 +80,7 @@ func apiCommand(args []string, w io.Writer) error {
 		if format.html && (format.full || *jsonMode) {
 			return fmt.Errorf("-flow-html 不能与 -json 或 -flow-full 同用")
 		}
-		flow = flow || format.full || format.core || format.html || format.db
+		flow = flow || format.full || format.core || format.html || format.db || format.services
 		if flow && rpc != "" {
 			return fmt.Errorf("-flow 不能与 -rpc 同用")
 		}

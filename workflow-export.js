@@ -3,6 +3,7 @@
 function renderWorkflow() {
   const articles = [...document.querySelectorAll("article")];
   const diagram = document.querySelector("#diagram");
+  const overview = diagram.dataset.overview === "true";
   const edges = [];
   const nodes = articles.map((article, i) => {
     const ID = i + 1;
@@ -21,25 +22,7 @@ function renderWorkflow() {
       Resource: article.dataset.external === "true",
     };
   });
-  // Rank the forward DAG. Keep loopbacks in the drawing.
-  const out = nodes.map(() => []),
-    state = [],
-    order = [],
-    rank = nodes.map(() => 0);
-  for (const e of edges) out[e.From - 1].push(e.To - 1);
-  const visit = (i) => {
-    if (state[i]) return;
-    state[i] = 1;
-    for (const j of out[i]) visit(j);
-    order.push(i);
-  };
-  nodes.forEach((_, i) => visit(i));
-  const done = new Set();
-  for (const i of order.reverse()) {
-    done.add(i);
-    for (const j of out[i])
-      if (!done.has(j)) rank[j] = Math.max(rank[j], rank[i] + 1);
-  }
+  const rank = workflowRanks(nodes, edges, overview);
   const cards = articles.map((a, i) => {
     const card = document.createElement("a");
     card.href = "#" + a.id;
@@ -51,7 +34,16 @@ function renderWorkflow() {
       " · " +
       a.dataset.kind +
       (a.dataset.candidate === "true" ? " · 候选" : "");
-    card.append(cap, a.querySelector("h3").textContent);
+    if (overview) {
+      card.style.width = "180px";
+      card.style.padding = "7px 10px";
+    }
+    card.append(
+      cap,
+      overview
+        ? serviceLabel(a.dataset.text)
+        : a.querySelector("h3").textContent,
+    );
     diagram.append(card);
     return card;
   });
@@ -65,16 +57,30 @@ function renderWorkflow() {
     { node: (id) => boxes[id - 1] },
     nodes,
     edges,
+    overview,
   );
   diagram.style.width = width + "px";
   diagram.style.height = height + "px";
   lanes.forEach((lane, i) => {
     const b = document.createElement("b");
-    b.textContent = lane.label;
+    if (overview) {
+      const title = document.createElement("span");
+      title.textContent = lane.label;
+      title.style.cssText =
+        "position:absolute;top:var(--lane-top,0);text-align:center;background:white;z-index:3;padding:7px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis";
+      title.style.width = pitch + "px";
+      title.style.left = i * pitch + "px";
+      diagram.append(title);
+    } else b.textContent = lane.label;
     b.style.left = i * pitch + "px";
     b.style.width = pitch + "px";
     diagram.append(b);
   });
+  if (overview) {
+    const viewport = diagram.parentElement;
+    viewport.onscroll = () =>
+      diagram.style.setProperty("--lane-top", viewport.scrollTop + "px");
+  }
   cards.forEach((c, i) => {
     const p = boxes[i];
     c.style.left = p.x - p.width / 2 + "px";

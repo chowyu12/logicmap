@@ -323,6 +323,18 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 
 流程图根据 Go 语法、命名和注释静态整理，优先展开通往 gRPC 的路径与主要业务判断，部分辅助调用会收起。遇到无法确定的业务词会保留原名。候选实现需要核实，图中可能包含运行时不会走到的分支。遇到递归、复杂跳转、调用图截断或达到约 1200 个节点的展开预算时，`Flow.Partial` 会提示流程不完整。即使没有截断，动态调用也可能遗漏。导出内容可能包含源码字面量，分享前请检查。
 
+### 服务总览
+
+App 在识别出入口和至少两个下游服务时默认打开「服务总览」。单个下游也可手动切换。沿紫色实线进入下游，沿绿色虚线回到调用方的下一步。串行调用依次衔接，独立的并发任务从同一个节点分出，在匹配的等待点汇合。判断分支和候选实现不代表并发。点击节点查看证据，切换回「业务阶段」可继续查看数据库、Redis 和业务细节。
+
+```sh
+./bin/logicmap api trace GET /reports -flow-services ./gateway ./service
+./bin/logicmap api trace GET /reports -flow-services -flow-html ./gateway ./service > services.html
+./bin/logicmap trace -func Reports -flow-services -json ./gateway ./service
+```
+
+`-flow-services` 默认导出 Mermaid，加 `-json` 时读取 `Flow`，普通 `-logic -json` 的总览位于 `ServiceFlow`。总览独立于阶段图的展开上限，只展示静态解析到的 gRPC 路径。支持同一变量的 Go/Wait、goroutine 内 defer Done 配合 Wait，以及按列表启动任务的常见写法。没有匹配等待点时标为异步。任务数按源码启动位置计算，条件任务可能不执行。通道同步、动态调度、无法解析的封装和运行时调用顺序仍需核实。
+
 ### 数据库查询
 
 App 的阶段图借鉴 Archify 工作流的泳道、分支连线和选中路径高亮。按服务划分泳道，入口处理和最终 HTTP 响应归属入口服务，gRPC 客户端封装和普通工具函数跟随调用方。进入下游实现时切换到目标服务，紫色实线表示调用，绿色虚线表示返回。顶部「依赖定位」直接显示调用方 → 被调用方和方法名，可跳到具体阶段。点击节点查看路径或展开阶段，切换到完整流程可检查日志、异常和回调。识别到的回调标为候选，实际是否执行取决于调用方。

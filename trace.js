@@ -126,7 +126,17 @@ function render(g) {
   for (const gap of g.Gaps || []) gapsByNode[gap.From].push(gap);
   let view = g.Flow ? "flow" : "logic";
   let overview = true;
-  let flow = g.StageFlow ? stageView(g) : g.CoreFlow || g.Flow,
+  const services = new Set(
+    (g.ServiceFlow?.Nodes || g.Flow?.Nodes || [])
+      .map((n) => n.ServiceLane)
+      .filter(Boolean),
+  );
+  let flow =
+      services.size > 2 && g.ServiceFlow
+        ? g.ServiceFlow
+        : g.StageFlow
+          ? stageView(g)
+          : g.CoreFlow || g.Flow,
     selectedStep = 1;
   function showFlow(target, id) {
     flow = target;
@@ -267,9 +277,6 @@ function render(g) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  const services = new Set(
-    (g.Flow?.Nodes || []).map((n) => n.ServiceLane).filter(Boolean),
-  );
   layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
@@ -313,6 +320,7 @@ function render(g) {
     if (view !== "flow") q("#steps").onclick = null;
     if (view === "flow") {
       if (!preserve) {
+        flow.HasServices = !!g.ServiceFlow;
         const init = businessChart(
           q("#steps"),
           flow,
@@ -320,7 +328,21 @@ function render(g) {
           g.Flow.Nodes.length,
           (id, mode) => {
             const current = flow.Nodes[id - 1];
-            const source = current.SourceID || current.ID;
+            const match = (target) =>
+              target.Nodes.find(
+                (n) =>
+                  n.Function === current.Function &&
+                  n.Line === current.Line &&
+                  (!current.RPC || current.RPC === n.RPC),
+              )?.ID ||
+              target.Nodes.find((n) => current.RPC && n.RPC === current.RPC)
+                ?.ID ||
+              target.Entry;
+            if (mode === "services")
+              return showFlow(g.ServiceFlow, match(g.ServiceFlow));
+            const source = flow.Overview
+              ? match(g.Flow)
+              : current.SourceID || current.ID;
             if (mode === "full") return showFlow(g.Flow, source);
             const coreId =
               g.CoreFlow.Nodes.find(

@@ -11,10 +11,11 @@ import (
 // Flow nodes refer back to the original trace and source line. Zero is
 // reserved internally for a missing continuation; exported IDs start at 1.
 type BusinessFlow struct {
-	Entry   int
-	Nodes   []FlowNode
-	Edges   []FlowLink
-	Partial bool
+	Overview bool `json:",omitempty"`
+	Entry    int
+	Nodes    []FlowNode
+	Edges    []FlowLink
+	Partial  bool
 }
 type FlowNode struct {
 	ServiceLane                 string         `json:",omitempty"`
@@ -115,6 +116,7 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 			mark(e.To)
 		}
 	}
+	g.ServiceFlow = b.serviceProjection(incoming)
 	b.resolver = r
 	b.keys = &redisIndex{graph: b, ids: map[*method]int{}}
 	for i, m := range methods {

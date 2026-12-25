@@ -38,6 +38,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	ServiceFlow  *BusinessFlow    `json:",omitempty"`
 	StageFlow    *BusinessFlow    `json:",omitempty"`
 	CoreFlow     *BusinessFlow    `json:",omitempty"`
 	Flow         *BusinessFlow    `json:",omitempty"`

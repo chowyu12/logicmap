@@ -19,7 +19,7 @@ func run(args []string, w io.Writer) error {
 	if args[0] == "trace" {
 		return trace(args[1:], w)
 	}
-	const usage = apiUsage + "\nlogicmap trace -func Name [-db | -logic | -flow | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [目录 ...]\nlogicmap workspace [-json] [目录 ...]\nlogicmap analyze [-json] [-func Name] [文件或目录 ...]"
+	const usage = apiUsage + "\nlogicmap trace -func Name [-db | -logic | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [目录 ...]\nlogicmap workspace [-json] [目录 ...]\nlogicmap analyze [-json] [-func Name] [文件或目录 ...]"
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(w, usage)
 		return nil

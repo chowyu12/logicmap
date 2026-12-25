@@ -349,3 +349,27 @@
   stroke-dasharray: none;
   animation: none;
 }
+.flowTools select {
+  min-width: 0;
+}
+#trace .serviceOverview .bizNode {
+  width: 180px;
+  min-height: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.serviceOverview .bizNode b {
+  font-size: 13px;
+  line-height: 1.35;
+}
+.serviceOverview .workflowLane strong {
+  position: relative;
+  top: var(--lane-top, 0);
+  z-index: 3;
+  background: #fbfcff;
+}
+.serviceOverview .bizNode b {
+  text-wrap: balance;
+  word-break: normal;
+}

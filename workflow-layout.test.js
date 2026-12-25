@@ -152,3 +152,57 @@ test("alternative returns land separately on the same caller response", () => {
   assert.notEqual(paths[0].points.at(-1).x, paths[1].points.at(-1).x);
   assert.notEqual(paths[0].y, paths[1].y);
 });
+import { workflowRanks } from "./workflow-layout.js";
+test("serial dispatch pairs and parallel tasks resume at the join", () => {
+  const nodes = [
+    "web",
+    "stock",
+    "web",
+    "web",
+    "web",
+    "price",
+    "stock",
+    "web",
+  ].map((ServiceLane, i) => ({ ID: i + 1, ServiceLane }));
+  const edges = [
+    [1, 2, "call"],
+    [2, 3, "return"],
+    [3, 4],
+    [3, 5],
+    [4, 6, "call"],
+    [5, 7, "call"],
+    [6, 8, "return"],
+    [7, 8, "return"],
+  ].map(([From, To, Transfer]) => ({ From, To, Transfer }));
+  const ranks = workflowRanks(nodes, edges, true);
+  const boxes = nodes.map((n, i) => ({
+    width: 180,
+    height: 55,
+    x: i,
+    y: ranks[i],
+  }));
+  const layout = workflowLayout(
+    { node: (id) => boxes[id - 1] },
+    nodes,
+    edges,
+    true,
+  );
+  assert.equal(boxes[0].y, boxes[1].y);
+  assert.equal(boxes[5].y, boxes[6].y);
+  assert.ok(boxes[7].y > boxes[6].y);
+  assert.equal(layout.paths[0].points.length, 2);
+  assert.notEqual(
+    layout.paths[6].points.at(-1).x,
+    layout.paths[7].points.at(-1).x,
+  );
+});
+test("loop exits after its calls", () => {
+  const nodes = [{ Kind: "循环" }, {}, {}, {}];
+  const edges = [
+    { From: 1, To: 2, Label: "是" },
+    { From: 1, To: 4, Label: "否" },
+    { From: 2, To: 3 },
+    { From: 3, To: 1 },
+  ];
+  assert.deepEqual(workflowRanks(nodes, edges, true), [0, 1, 2, 3]);
+});

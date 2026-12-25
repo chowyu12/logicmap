@@ -1,6 +1,10 @@
 import { graphlib, layout } from "@dagrejs/dagre";
 import "./business.css";
-import { workflowLayout } from "./workflow-layout.js";
+import {
+  workflowLayout,
+  workflowRanks,
+  serviceLabel,
+} from "./workflow-layout.js";
 
 const esc = (s) =>
   String(s)
@@ -17,6 +21,10 @@ const hue = (k) =>
     对象存储: "green",
     HTTP: "purple",
     回调: "gold",
+    并发: "blue",
+    汇合: "green",
+    异步: "gold",
+    下游处理: "purple",
     查询数据: "purple",
     批量处理: "blue",
     返回结果: "green",
@@ -66,27 +74,35 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const { Nodes, Edges, Entry, Partial } = flow;
   const links = Nodes.map(() => []);
   for (const e of Edges || []) links[e.From - 1].push(e);
-  const mode = flow.StageCount ? "stage" : Nodes[0].SourceID ? "core" : "full";
+  const mode = flow.Overview
+    ? "services"
+    : flow.StageCount
+      ? "stage"
+      : Nodes[0].SourceID
+        ? "core"
+        : "full";
   const lanes = Nodes.some((n) => n.ServiceLane) || mode === "stage";
   const resources = Nodes.filter((n) => n.Database || n.Resource || n.RPC);
-  const jumps = flow.StageCount
-    ? Nodes
-    : Nodes.filter(
-        (n) =>
-          [
-            "入口",
-            "数据库查询",
-            "业务处理",
-            "gRPC",
-            "判定规则",
-            "统计",
-            "结束",
-          ].includes(n.Kind) ||
-          n.Resource ||
-          n.Database,
-      );
+  const jumps =
+    flow.StageCount || flow.Overview
+      ? Nodes
+      : Nodes.filter(
+          (n) =>
+            [
+              "入口",
+              "数据库查询",
+              "业务处理",
+              "gRPC",
+              "判定规则",
+              "统计",
+              "结束",
+            ].includes(n.Kind) ||
+            n.Resource ||
+            n.Database,
+        );
   host.innerHTML = `<div class="flowTools">
  <div class="flowModes">${[
+   ...(flow.HasServices ? [["services", "服务总览"]] : []),
    ["stage", "业务阶段"],
    ["core", "核心步骤"],
    ["full", "完整流程"],
@@ -101,7 +117,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
  ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.RPC || n.Text)}">${n.ID} · ${esc(dependencyName(n))}</button>`).join("")}</div>` : ""}
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
- <div class="flowInfo">${flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
+ <div class="flowInfo">${flow.Overview ? "紫色实线调用 · 绿色虚线返回 · 仅展示已解析的跨服务路径" : flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
     paper = q(".flowPaper"),
     space = q(".flowSpace"),
@@ -118,10 +134,11 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
       ranker: "tight-tree",
     })
     .setDefaultEdgeLabel(() => ({}));
+  plane.classList.toggle("serviceOverview", !!flow.Overview);
   plane.classList.toggle("swim", !!lanes);
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Callee ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(flow.Overview ? serviceLabel(n.Text) : n.Text)}</b>${n.Callee && !flow.Overview ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)
@@ -141,8 +158,15 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
       String(i),
     ),
   );
-  layout(graph);
-  const swim = lanes ? workflowLayout(graph, Nodes, Edges || []) : null;
+  if (flow.Overview) {
+    const ranks = workflowRanks(Nodes, Edges || [], true);
+    Nodes.forEach((n, i) =>
+      Object.assign(graph.node(String(n.ID)), { x: i, y: ranks[i] }),
+    );
+  } else layout(graph);
+  const swim = lanes
+    ? workflowLayout(graph, Nodes, Edges || [], flow.Overview)
+    : null;
   const { width, height } = swim || graph.graph();
   if (swim)
     plane.insertAdjacentHTML(
@@ -197,6 +221,10 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   );
   let scale = 1,
     active = Entry;
+  function pinLanes() {
+    plane.style.setProperty("--lane-top", paper.scrollTop / scale + "px");
+  }
+  if (flow.Overview) paper.onscroll = pinLanes;
   function zoom(s, center = true) {
     const x =
         (paper.scrollLeft + paper.clientWidth / 2 - space.offsetLeft) / scale,
@@ -204,6 +232,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
     scale = Math.min(2, Math.max(0.015, s));
     space.style.width = width * scale + "px";
     space.style.height = height * scale + "px";
+    if (flow.Overview) pinLanes();
     plane.style.transform = "scale(" + scale + ")";
     q('[data-zoom="actual"]').textContent = Math.round(scale * 100) + "%";
     if (center) {
