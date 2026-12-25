@@ -28,7 +28,7 @@ func TestRedisReverse(t *testing.T) {
  `})
 	query := func(key, prefix, access string, n int) CallerReport {
 		t.Helper()
-		g, err := RedisCallers(roots, RedisTarget{key, prefix, access})
+		g, err := RedisCallers(roots, RedisTarget{Key: key, Prefix: prefix, Access: access})
 		if err != nil || len(g.Matches) != n {
 			t.Fatalf("%s %s %s: %v, matches %d, expected %d", key, prefix, access, err, len(g.Matches), n)
 		}

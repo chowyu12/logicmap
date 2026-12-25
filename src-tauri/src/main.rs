@@ -172,10 +172,24 @@ async fn trace_api(
     )
 }
 #[tauri::command]
+async fn pick_config(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let Some(file) = app.dialog().file().blocking_pick_file() else {
+        return Ok(None);
+    };
+    Ok(Some(
+        file.into_path()
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
+#[tauri::command]
 async fn redis_callers(
     state: tauri::State<'_, Roots>,
     key: String,
-    prefix: bool,
+    mode: String,
+    source: String,
+    env: String,
     access: String,
 ) -> Result<String, String> {
     let roots = state.0.lock().unwrap().clone();
@@ -187,10 +201,15 @@ async fn redis_callers(
             "api",
             "callers",
             "-json",
-            if prefix {
-                "-redis-prefix"
-            } else {
-                "-redis-key"
+            "-config",
+            &source,
+            "-config-env",
+            &env,
+            match mode.as_str() {
+                "redisPrefix" => "-redis-prefix",
+                "redisConfig" => "-redis-config",
+                "redisKey" => "-redis-key",
+                _ => return Err("Redis 查询类型无效".into()),
             },
             &key,
             "-access",
@@ -272,6 +291,7 @@ fn main() {
             analyze_file,
             trace_calls,
             trace_api,
+            pick_config,
             redis_callers,
             database_callers,
             api_callers

@@ -6,7 +6,7 @@ function esc(value) {
   span.textContent = value;
   return span.innerHTML;
 }
-function render(report, body) {
+function render(report, body, onConfig) {
   const { Roots, Repositories, Matches, Function: fn } = report;
   const target = report.Database;
   const redis = report.Redis;
@@ -17,13 +17,35 @@ function render(report, body) {
       return `<div class="hop"><b>${esc(n.Name)}</b><small>${where(n)}</small>
  ${e ? `<p>↓ L${e.Line} · ${e.RPC ? "gRPC · " + esc(e.RPC) : e.Kind === "interface" ? "接口实现" : "Go 调用"} ${e.Candidate ? "<em>候选</em>" : ""}${e.To < 0 ? " · 服务实现未解析" : ""}</p>${e.Registration ? "<small>服务注册 · " + where(e.Registration) + "</small>" : ""}` : ""}</div>`;
     }).join("");
-  body.innerHTML = `<h3>${redis ? (redis.Prefix ? "Redis 前缀 · " : "Redis Key · ") + esc(redis.Key || redis.Prefix) : target ? esc([target.Table, target.Column].filter(Boolean).join(".")) : fn ? esc(fn.Name) : esc(report.RPC)} · ${report.MatchedAPIs} 个 HTTP API</h3>
+  body.innerHTML = `<h3>${redis ? (redis.ConfigKey ? "Redis 配置项 · " : redis.Prefix ? "Redis 前缀 · " : "Redis Key · ") + esc(redis.ConfigKey || redis.Key || redis.Prefix) : target ? esc([target.Table, target.Column].filter(Boolean).join(".")) : fn ? esc(fn.Name) : esc(report.RPC)} · ${report.MatchedAPIs} 个 HTTP API</h3>
  ${fn ? "<small>" + where(fn) + "</small>" : ""}
  <p>全工作区 · ${report.TotalAPIs} 个 API · ${report.Visited} 个可达函数 · ${report.MissingEntries} 个入口和 ${report.Gaps} 处调用未解析</p>
- ${redis ? "<p>过期策略来自调用参数，非实时剩余 TTL。" + (report.UnknownKeys ? report.UnknownKeys + " 处 Redis 键无法确定，未计入结果。" : "") + "</p>" : ""}
+ ${redis ? "<p>过期策略来自调用参数，非实时剩余 TTL。" + (report.UnknownKeys ? report.UnknownKeys + " 处 Redis 键无法确定，可按配置项查看关联路径。" : "") + "</p>" : ""}
  ${report.RedisIssues?.length ? `<details><summary>查看未确定的 Redis 键 · ${report.RedisIssues.length}</summary>${report.RedisIssues.map((r) => `<div class="hop"><b>${esc(r.Operation)} · ${esc(r.Key || "未知键")}</b><p>${esc(r.Evidence)}</p><small>${where(r.Site)}</small></div>`).join("")}</details>` : ""}
  ${report.Warnings?.length ? "<details><summary>扫描警告</summary>" + esc(report.Warnings.join(" / ")) + "</details>" : ""}
  ${Matches.length ? "<small>按入口和命中位置展示路径。候选表示存在推断或多个可能实现。</small>" : "未找到可静态追踪的调用路径。请检查入口、依赖和生成代码是否都在工作区。"}`;
+  if (redis && !redis.ConfigKey) {
+    const unresolved = body.querySelectorAll("details .hop");
+    report.RedisIssues?.forEach((issue, i) => {
+      for (const ref of issue.Configs || []) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "按配置项反查 · " + ref.Item;
+        btn.onclick = () => onConfig(ref.Item);
+        unresolved[i].append(btn);
+      }
+    });
+  }
+  if (redis?.ConfigKey && Matches.length) {
+    const values = new Set(
+      Matches.map(({ Redis: r }) => r.Key + " · " + r.Evidence),
+    );
+    for (const label of values) {
+      const line = document.createElement("p");
+      line.textContent = label;
+      body.append(line);
+    }
+  }
   for (const p of Matches) {
     const a = p.Access;
     const r = p.Redis;
@@ -66,8 +88,9 @@ export function openCallers(initial = {}) {
   const panel = document.createElement("dialog");
   panel.id = "callers";
   panel.innerHTML = `<div><h2>反查 HTTP API</h2><button type="button">关闭</button></div>
- <form><select aria-label="查询类型"><option value="rpc">gRPC 方法</option><option value="name">Go 函数</option><option value="table">数据库表 / 字段</option><option value="redisKey">Redis Key</option><option value="redisPrefix">Redis 前缀</option></select>
- <input required aria-label="查询目标"><input hidden placeholder="字段名（可选）" aria-label="字段名"><select hidden aria-label="读写类型"><option value="">全部读写</option><option value="read">读取</option><option value="write">写入</option></select><button class="primary">反查</button></form>
+ <form><select aria-label="查询类型"><option value="rpc">gRPC 方法</option><option value="name">Go 函数</option><option value="table">数据库表 / 字段</option><option value="redisKey">Redis Key</option><option value="redisPrefix">Redis 前缀</option><option value="redisConfig">Redis 配置项</option></select>
+ <input required aria-label="查询目标"><input hidden placeholder="字段名（可选）" aria-label="字段名"><select hidden aria-label="读写类型"><option value="">全部读写</option><option value="read">读取</option><option value="write">写入</option></select><button class="primary">反查</button>
+ <fieldset hidden class="cfg"><input aria-label="配置环境" placeholder="环境（可选，如 test）"><input aria-label="配置来源" placeholder="工作区自动发现，或输入 HTTPS 快照地址"><button type="button">选择配置文件</button></fieldset></form>
  <div class="results">输入完整方法名或唯一的服务名和方法名。也可以从调用链或函数图直接反查。</div>`;
   document.body.append(panel);
   const input = panel.querySelector("input"),
@@ -76,6 +99,16 @@ export function openCallers(initial = {}) {
     submit = panel.querySelector("form button");
   const column = panel.querySelector("input[hidden]"),
     access = panel.querySelector("select[hidden]");
+  const config = panel.querySelector(".cfg"),
+    [env, source] = config.querySelectorAll("input");
+  config.querySelector("button").onclick = async () => {
+    try {
+      const file = await invoke("pick_config");
+      if (file) source.value = file;
+    } catch (e) {
+      body.textContent = String(e);
+    }
+  };
   const close = () => {
     panel.close();
     panel.remove();
@@ -88,11 +121,19 @@ export function openCallers(initial = {}) {
     column.hidden = !db;
     access.value = "";
     access.hidden = !db && !select.value.startsWith("redis");
+    config.hidden = !select.value.startsWith("redis");
+    config.disabled = config.hidden;
     if (select.value.startsWith("redis")) {
       const prefix = select.value === "redisPrefix";
-      body.textContent =
-        "区分大小写，前缀无需加 *。动态拼接的键标为候选，可按读写筛选。";
-      input.placeholder = prefix ? "例如 orders:" : "例如 orders:latest";
+      const byConfig = select.value === "redisConfig";
+      body.textContent = byConfig
+        ? "输入配置项名称，查看实际键、来源与 HTTP 调用路径。脱敏值只显示依赖。"
+        : "区分大小写，前缀无需加 *。动态拼接的键标为候选，可按读写筛选。";
+      input.placeholder = byConfig
+        ? "例如 orders.cache.key"
+        : prefix
+          ? "例如 orders:"
+          : "例如 orders:latest";
       input.value = "";
       input.focus();
       return;
@@ -134,6 +175,7 @@ export function openCallers(initial = {}) {
       select.value === "name" && value === initial.name
         ? initial
         : { [select.value]: value };
+    config.disabled = true;
     column.disabled =
       access.disabled =
       submit.disabled =
@@ -147,7 +189,9 @@ export function openCallers(initial = {}) {
           await (redis
             ? invoke("redis_callers", {
                 key: value,
-                prefix: select.value === "redisPrefix",
+                mode: select.value,
+                env: env.value.trim(),
+                source: source.value.trim(),
                 access: access.value,
               })
             : select.value === "table"
@@ -159,10 +203,19 @@ export function openCallers(initial = {}) {
               : invoke("api_callers", args)),
         ),
         body,
+        (item) => {
+          const filter = access.value;
+          select.value = "redisConfig";
+          select.onchange();
+          access.value = filter;
+          input.value = item;
+          panel.querySelector("form").requestSubmit();
+        },
       );
     } catch (err) {
       body.textContent = String(err);
     } finally {
+      config.disabled = config.hidden;
       column.disabled =
         access.disabled =
         submit.disabled =

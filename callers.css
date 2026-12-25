@@ -97,3 +97,20 @@
 #callers form [hidden] {
   display: none;
 }
+#callers .cfg {
+  margin: 0;
+  flex: 1 0 100%;
+  display: flex;
+  gap: 8px;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+#callers .cfg input:first-child {
+  flex: 0 1 170px;
+}
+#callers .cfg button {
+  background: #eff3ff;
+  color: var(--blue);
+}

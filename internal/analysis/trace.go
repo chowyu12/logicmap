@@ -55,6 +55,7 @@ type CallGraph struct {
 	Truncated    bool
 }
 type unit struct {
+	cacheDir        string
 	cacheKey        string
 	requires        map[string]string
 	root, repo      int

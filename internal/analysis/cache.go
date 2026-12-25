@@ -142,7 +142,8 @@ func (p *cachePlan) load(w *Workspace, visit sourceVisitor) {
 				warn(rel + " 解析失败")
 				return nil
 			}
-			visit(root, repo, rel, path.Join(name, path.Dir(rel)), data, f).cacheKey = key
+			u := visit(root, repo, rel, path.Join(name, path.Dir(rel)), data, f)
+			u.cacheKey, u.cacheDir = key, dir
 			return nil
 		}, warn)
 		if err != nil {

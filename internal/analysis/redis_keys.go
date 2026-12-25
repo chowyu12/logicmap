@@ -41,6 +41,9 @@ func (idx *redisIndex) arguments(a arc) []ast.Expr {
 }
 
 type keyEval struct {
+	configs        *redisConfigs
+	refs           []ConfigRef
+	field          string
 	index          *redisIndex
 	config, reason string
 	helpers        []string
@@ -182,6 +185,7 @@ func (s redisScope) guarded(id *ast.Ident) (ast.Expr, string) {
 				initialized = true
 			}
 			if idx, ok := x.Rhs[0].(*ast.IndexExpr); ok && len(x.Lhs) == 2 {
+				s.state.field = shortName(idx.X)
 				config = lit(idx.Index)
 				flag = ident(x.Lhs[1])
 				initialized = config != ""
@@ -275,8 +279,18 @@ func (st *keyEval) note() string {
 	if len(st.helpers) > 0 {
 		parts = append(parts, "键生成函数 "+strings.Join(st.helpers, " → "))
 	}
-	if st.config != "" {
-		parts = append(parts, "运行时取值 "+st.config)
+	for _, ref := range st.refs {
+		label := ref.Item
+		if ref.Namespace != "" {
+			label = ref.Namespace + " / " + label
+		}
+		if ref.Environment != "" {
+			label = ref.Environment + " / " + label
+		}
+		if ref.Source != "" {
+			label += " · " + ref.Source
+		}
+		parts = append(parts, "配置 "+label+" · "+ref.Status)
 	}
 	if st.conditional {
 		if st.config != "" {

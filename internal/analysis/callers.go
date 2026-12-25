@@ -106,7 +106,10 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, red
 	}
 	out.Visited = len(queue)
 	if redis != nil {
+		redis.configs.repos = ws.Repositories
+		redis.configs.resolver = r
 		out.redisPaths(ws.APIs, entries, incoming, queue, r)
+		redis.configs = nil
 	} else if db != nil {
 		out.databasePaths(ws.APIs, entries, incoming, queue)
 	} else {

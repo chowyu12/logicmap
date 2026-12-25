@@ -5,12 +5,20 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-type RedisTarget struct{ Key, Prefix, Access string }
+type RedisTarget struct {
+	Key, Prefix, Access string
+	ConfigKey           string `json:",omitempty"`
+	Env                 string `json:",omitempty"`
+	Source              string `json:"-"`
+	configs             *redisConfigs
+}
 type RedisAccess struct {
-	Evidence                    string `json:",omitempty"`
+	Configs                     []ConfigRef `json:",omitempty"`
+	Evidence                    string      `json:",omitempty"`
 	Key, Operation, TTL, Expiry string
 	Read, Write, Candidate      bool
 	Site                        Location
@@ -18,9 +26,20 @@ type RedisAccess struct {
 }
 
 func RedisCallers(paths []string, t RedisTarget) (CallerReport, error) {
-	if (t.Key == "") == (t.Prefix == "") || (t.Access != "" && t.Access != "read" && t.Access != "write") {
-		return CallerReport{}, fmt.Errorf("请指定一个非空 -redis-key 或 -redis-prefix，-access 仅支持 read 或 write")
+	count := 0
+	for _, v := range []string{t.Key, t.Prefix, t.ConfigKey} {
+		if v != "" {
+			count++
+		}
 	}
+	if count != 1 || (t.Access != "" && t.Access != "read" && t.Access != "write") {
+		return CallerReport{}, fmt.Errorf("请指定一个非空 -redis-key、-redis-prefix 或 -redis-config，-access 仅支持 read 或 write")
+	}
+	configs, err := newRedisConfigs(paths, t)
+	if err != nil {
+		return CallerReport{}, err
+	}
+	t.configs = configs
 	return callers(paths, "", TraceOptions{Root: -1, Repo: -1}, nil, &t)
 }
 
@@ -175,6 +194,11 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 				return s.key(fallback, d+1)
 			}
 			if value, config := s.guarded(x); value != nil {
+				if config != "" {
+					if result, handled := s.configuration(s.state.field, config); handled {
+						return result
+					}
+				}
 				s.state.conditional = true
 				s.state.config = config
 				return s.key(value, d+1)
@@ -184,8 +208,17 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 			return next.key(val, d+1)
 		}
 	case *ast.IndexExpr:
-		if s.state != nil && lit(x.Index) != "" {
-			s.state.config = lit(x.Index)
+		if s.state != nil {
+			item := lit(x.Index)
+			if item == "" {
+				if _, val := s.resolve(x.Index); val != nil {
+					item = lit(val)
+				}
+			}
+			if item != "" {
+				result, _ := s.configuration(shortName(x.X), item)
+				return result
+			}
 		}
 	case *ast.SelectorExpr:
 		if next, val := s.resolve(x); val != nil {
@@ -194,6 +227,10 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 		return s.field(x.X, x.Sel.Name, d+1)
 	case *ast.CallExpr:
 		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+			if len(x.Args) == 1 && lit(x.Args[0]) != "" && s.state != nil && (sel.Sel.Name == "GetString" || sel.Sel.Name == "Getenv" && s.m.src.imports[ident(sel.X)] == "os") {
+				result, _ := s.configuration(shortName(sel.X), lit(x.Args[0]))
+				return result
+			}
 			if len(x.Args) == 0 && sel.Sel.Name == "String" {
 				return s.builder(ident(sel.X), x, d)
 			}
@@ -308,7 +345,7 @@ func (out *CallerReport) redisPaths(apis []API, entries map[Location]*method, in
 				var visit func(*method, []arc, [][]ast.Expr)
 				visit = func(outer *method, tail []arc, arguments [][]ast.Expr) {
 					pending := false
-					state := &keyEval{index: index}
+					state := &keyEval{index: index, configs: t.configs}
 					scope := &redisScope{m: outer, r: r, pending: &pending, state: state}
 					for j, a := range tail {
 						scope = &redisScope{m: a.to, r: r, state: state, parent: scope, args: arguments[j], pending: &pending}
@@ -348,15 +385,23 @@ func (out *CallerReport) redisPaths(apis []API, entries map[Location]*method, in
 					a.Candidate = len(key) > 1 || state.conditional
 					a.Expiry = expiryLabel(op, a.TTL)
 					a.Evidence = state.note()
+					a.Configs = state.refs
+					byConfig := t.ConfigKey != ""
+					if byConfig && !slices.ContainsFunc(a.Configs, func(ref ConfigRef) bool { return ref.Item == t.ConfigKey }) {
+						return
+					}
 					if (len(key) > 1 && strings.Trim(strings.Join(key, ""), ":_-/ .") == "") || a.Key == "" {
 						if a.Evidence == "" {
 							a.Evidence = "运行时变量或未解析的表达式"
 						}
 						out.RedisIssues = append(out.RedisIssues, a)
 						out.UnknownKeys++
-						return
+						if !byConfig {
+							return
+						}
+						a.Candidate = true
 					}
-					if !key.matches(t) {
+					if !byConfig && !key.matches(t) {
 						return
 					}
 					start := len(out.Matches)

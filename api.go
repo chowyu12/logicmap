@@ -15,7 +15,7 @@ const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
 logicmap api trace METHOD /path [-logic | -db | -flow | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
-logicmap api callers (-redis-key 键 | -redis-prefix 前缀) [-access read|write] [-json] [目录 ...]
+logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
 func apiCommand(args []string, w io.Writer) error {
@@ -170,6 +170,9 @@ func callers(args []string, w io.Writer) error {
 	flags.IntVar(&o.Line, "line", 0, "函数声明行")
 	flags.IntVar(&o.Root, "root", -1, "根目录编号")
 	var redis analysis.RedisTarget
+	flags.StringVar(&redis.ConfigKey, "redis-config", "", "按配置项名反查 Redis 调用")
+	flags.StringVar(&redis.Source, "config", "", "配置文件或 HTTPS 快照地址")
+	flags.StringVar(&redis.Env, "config-env", "", "配置环境")
 	flags.StringVar(&redis.Key, "redis-key", "", "精确匹配 Redis Key")
 	flags.StringVar(&redis.Prefix, "redis-prefix", "", "按 Redis Key 前缀查询")
 	var db analysis.DatabaseTarget
@@ -192,6 +195,9 @@ func callers(args []string, w io.Writer) error {
 			nr++
 		}
 	})
+	if nr == 0 && (redis.Source != "" || redis.Env != "") {
+		return fmt.Errorf("配置选项仅适用于 Redis 反查")
+	}
 	if nr > 0 {
 		if nr > 1 || db.Table != "" || db.Column != "" || *rpc != "" || o.Func != "" || o.File != "" || o.Line != 0 || o.Root != -1 {
 			return fmt.Errorf("Redis 反查只能指定一种查询目标")
@@ -215,6 +221,9 @@ func callers(args []string, w io.Writer) error {
 	target := g.RPC
 	if g.Redis != nil {
 		target = "Redis Key " + redis.Key
+		if redis.ConfigKey != "" {
+			target = "Redis 配置项 " + redis.ConfigKey
+		}
 		if redis.Prefix != "" {
 			target = "Redis 前缀 " + redis.Prefix
 		}
@@ -230,7 +239,7 @@ func callers(args []string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "%s · 命中 %d / %d 个 HTTP API · %d 个入口未解析 · %d 处调用未解析\n", target, g.MatchedAPIs, g.TotalAPIs, g.MissingEntries, g.Gaps)
 	if g.UnknownKeys > 0 {
-		fmt.Fprintf(w, "另有 %d 处 Redis 键无法静态确定，未计入结果\n", g.UnknownKeys)
+		fmt.Fprintf(w, "%d 处 Redis 键无法静态确定，仅按配置项可查看关联路径\n", g.UnknownKeys)
 		for _, issue := range g.RedisIssues {
 			fmt.Fprintf(w, "  %s · %s · %s · %s/%s:%d\n", issue.Operation, issue.Key, issue.Evidence, g.Roots[issue.Site.Root], issue.Site.Path, issue.Site.Line)
 		}

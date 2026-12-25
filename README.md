@@ -121,7 +121,28 @@ logicmap api callers -redis-prefix 'orders:' -access write -json ./workspace
 - 同一入口的多次访问分别展示，按路由注册去重统计 API 数。每个命中点给出一条可达路径，优先选择确定路径。GET、MGET、HGET 等归为读取，SET、DEL、EXPIRE 等归为写入，GETDEL、INCR 等在两种筛选中均可见。
 - 过期策略按调用点展示。例如 `SET` 传入 `7 * 24 * time.Hour` 显示 7 天，普通 GET 不改变过期时间。静态分析不连接 Redis，无法获知当前剩余 TTL。裸数字不假设时间单位。
 - 支持常量、字符串拼接、常见 Sprintf 模板、顺序 WriteString、循环 append 组装的批量键和单返回值的键生成函数。按调用位置向上追踪最多十层参数，包括跨仓库函数和一元 gRPC 请求中可定位的结构体字段。动态模板以 `{…}` 标识未知部分，匹配时列为候选。前缀查询需要已知开头。纯运行时键、复杂分支赋值、自定义命令、脚本及运行时键改写可能遗漏或误判。JSON 的 `Matches[].Redis` 包含键、命令、读写标记、过期参数、策略和调用位置。
-- 仅由分隔符和未知值组成的模板不参与匹配。空值回退、配置缺失时的默认值会说明适用条件。CLI 和 App 均展示未确定键的命令、位置和可识别的配置项名。JSON 中查看 `RedisIssues` 和 `Matches[].Redis.Evidence`。没有读取运行时配置或连接 Redis。
+- 仅由分隔符和未知值组成的模板不参与匹配。空值回退、配置缺失时的默认值会说明适用条件。CLI 和 App 均展示未确定键的命令、位置和可识别的配置项名。JSON 中查看 `RedisIssues` 和 `Matches[].Redis.Evidence`。LogicMap 不连接 Redis。
+
+### 从配置项追踪 Redis Key
+
+```bash
+logicmap api callers -redis-config orders.cache.key -config-env test ./workspace
+logicmap api callers -redis-key 'orders:latest' -config ./snapshot.json ./workspace
+logicmap api callers -redis-prefix 'orders:' -config-env test -config https://config.example.org/snapshots/orders.json -json ./workspace
+```
+
+桌面端在「反查 API」中选择「Redis 配置项」，输入配置项名和环境。也可以从「查看未确定的 Redis 键」直接反查。三种 Redis 查询都可以选择本地配置文件或输入 HTTPS 快照地址。结果中的 `Redis.Configs` 记录配置项、命名空间、环境、来源和状态。即使没有明文值，也可以按配置项追踪调用路径。
+
+- 默认按访问代码所属 Go 模块查找根目录的 config、app、settings 系列文件、properties 和 .env，以及 config、configs、etc、conf 目录的 YAML、JSON、properties 和 .env 文件。支持嵌套字符串、点分键名、简单的 `key=value`、Go 映射下标、GetString 和 os.Getenv 调用。不会读取进程环境中的业务变量。
+- 通过 `-config-env test` 区分 `app_test.yaml`、`application-test.yml`、`.env.test` 等环境文件。同一优先级有冲突时保留未确定状态。优先匹配模块、命名空间、指定环境。配置缺失时才使用能静态识别的代码默认值。动态版本号等仍显示为 `{…}`。
+- 可以使用配置中心的 `configurations` 快照或含 `list` 键值对的 JSON 导出。只在明确指定 HTTPS 地址时执行一次 GET，不跟随重定向，不向服务发送项目源码和搜索目标。请勿在地址内携带凭据。需要认证时，可通过已有授权工具导出只含必要配置项的快照。单个文件上限 2 MiB。
+- 多模块快照使用以下格式。模块名对应 go.mod，命名空间从配置对象的初始化语句推断，例如 `Options: client.GetConfig("orders")`。未指定模块的普通外部文件适用于整个查询工作区，跨模块同名配置建议显式限定模块。
+
+```json
+{"sources":[{"module":"example.org/worker","env":"test","namespace":"orders","configurations":{"orders.cache.key":"orders:latest"}}]}
+```
+
+可以将多模块快照保存在系统用户配置目录下的 `com.chowyu12.logicmap/redis/test.json`（macOS 用户配置目录为 `~/Library/Application Support`）。仅在指定对应环境且没有手动提供来源时加载，条目必须声明模块和环境。快照代表导出时的值，配置变更后需重新导出。脱敏值、冲突值和未替换的占位符不会当作真实 Key。
 
 ### 按数据库表或字段反查
 
