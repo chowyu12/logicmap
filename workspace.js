@@ -375,7 +375,7 @@ page.onclick = (e) => {
       const data = JSON.parse(json);
       data.Project = r.name;
       data.Files[0].Path = f.Path;
-      showFile(data, s.Line);
+      showFile(data, s.Line, r.Root);
       page.replaceChildren();
     });
   }

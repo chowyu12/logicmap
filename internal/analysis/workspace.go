@@ -130,7 +130,11 @@ func functionName(fn *ast.FuncDecl, text func(ast.Node) string) string {
 	return name
 }
 
-func Index(paths []string) (Workspace, error) {
+func Index(paths []string) (Workspace, error) { return index(paths, nil) }
+
+type sourceVisitor func(root, repo int, path, pkg string, src []byte, file *ast.File)
+
+func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 	w := Workspace{Version: 1}
 	roots, err := Roots(paths)
 	if err != nil {
@@ -206,8 +210,8 @@ func Index(paths []string) (Workspace, error) {
 				warn(fmt.Sprintf("%d/%s", ri, e))
 				return nil
 			}
+			pkg := s.name
 			if s.name != "" {
-				pkg := s.name
 				if parent != s.modRoot {
 					pkg += "/" + relative(s.modRoot, parent)
 				}
@@ -215,6 +219,9 @@ func Index(paths []string) (Workspace, error) {
 					packages[pkg] = map[int]bool{}
 				}
 				packages[pkg][id] = true
+			}
+			if visitSource != nil {
+				visitSource(ri, id, rel, pkg, b, f)
 			}
 			for _, imp := range f.Imports {
 				if path, e := strconv.Unquote(imp.Path.Value); e == nil {

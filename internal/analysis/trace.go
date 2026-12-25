@@ -1,0 +1,545 @@
+package analysis
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type TraceOptions struct {
+	Func, File        string
+	Root, Line, Depth int
+}
+type Location struct {
+	Root, Repo int
+	Path, Name string
+	Line       int
+}
+type CallEdge struct {
+	From, To, Line                   int
+	Kind                             string
+	Candidate                        bool
+	RPC                              string    `json:",omitempty"`
+	Client, Descriptor, Registration *Location `json:",omitempty"`
+}
+type Gap struct {
+	From, Line   int
+	Name, Reason string
+}
+type CallGraph struct {
+	Version      int
+	Roots        []string
+	Repositories []Repository
+	Nodes        []Location
+	Edges        []CallEdge
+	Gaps         []Gap
+	Warnings     []string
+	Truncated    bool
+}
+type unit struct {
+	root, repo int
+	name       string
+	files      []*source
+	funcs      map[string][]*method
+	fields     map[string]map[string]typeExpr
+	aliases    map[string]typeExpr
+	interfaces map[string]bool
+	factories  map[string][]*method
+	globals    map[string]typeExpr
+}
+type source struct {
+	*unit
+	path    string
+	data    []byte
+	imports map[string]string
+	set     *token.FileSet
+	tree    *ast.File
+}
+type typeExpr struct {
+	file *source
+	expr ast.Expr
+}
+type named struct {
+	pkg  *unit
+	name string
+}
+type method struct {
+	src  *source
+	decl *ast.FuncDecl
+	loc  Location
+}
+type service struct {
+	wire    string
+	methods map[string]bool
+	loc     Location
+}
+type registration struct {
+	impl named
+	loc  Location
+}
+type resolver struct {
+	dirs     map[string]*unit
+	packages map[string][]*unit
+	special  []*source
+	entries  []*source
+	services map[named]service
+	bindings map[string][]registration
+	config   TraceOptions
+}
+
+func (f *source) line(n ast.Node) int { return f.set.PositionFor(n.Pos(), false).Line }
+func (f *source) loc(n ast.Node, name string) Location {
+	return Location{f.root, f.repo, f.path, name, f.line(n)}
+}
+func (f *source) text(n ast.Node) string {
+	return string(f.data[f.set.PositionFor(n.Pos(), false).Offset:f.set.PositionFor(n.End(), false).Offset])
+}
+func (r *resolver) collect(root, repo int, rel, pkg string, data []byte, file *ast.File) {
+	key := fmt.Sprintf("%d/%s:%s", root, path.Dir(rel), file.Name.Name)
+	u := r.dirs[key]
+	if u == nil {
+		u = &unit{root: root, repo: repo, name: file.Name.Name}
+		r.dirs[key] = u
+		if pkg != "" {
+			r.packages[pkg] = append(r.packages[pkg], u)
+		}
+	}
+	f := &source{unit: u, path: rel, data: data}
+	u.files = append(u.files, f)
+	if bytes.Contains(data, []byte("ServiceDesc")) || bytes.Contains(data, []byte("Register")) && bytes.Contains(data, []byte("Server")) {
+		r.special = append(r.special, f)
+	}
+	o := r.config
+	if (o.Root < 0 || root == o.Root) && (o.File == "" || rel == o.File) {
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil && (o.Func == fn.Name.Name || strings.HasSuffix(o.Func, "."+fn.Name.Name)) {
+				r.entries = append(r.entries, f)
+				break
+			}
+		}
+	}
+}
+func bare(e ast.Expr) ast.Expr {
+	for {
+		switch v := e.(type) {
+		case *ast.StarExpr:
+			e = v.X
+		case *ast.ParenExpr:
+			e = v.X
+		case *ast.UnaryExpr:
+			e = v.X
+		case *ast.IndexExpr:
+			e = v.X
+		case *ast.IndexListExpr:
+			e = v.X
+		default:
+			return e
+		}
+	}
+}
+func ident(e ast.Expr) string {
+	if id, ok := bare(e).(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+func lit(e ast.Expr) string {
+	if v, ok := e.(*ast.BasicLit); ok {
+		s, _ := strconv.Unquote(v.Value)
+		return s
+	}
+	return ""
+}
+func (r *resolver) load(u *unit) {
+	if u.funcs != nil {
+		return
+	}
+	u.funcs = map[string][]*method{}
+	u.globals = map[string]typeExpr{}
+	u.fields = map[string]map[string]typeExpr{}
+	u.aliases = map[string]typeExpr{}
+	u.interfaces = map[string]bool{}
+	u.factories = map[string][]*method{}
+	for _, f := range u.files {
+		f.set = token.NewFileSet()
+		f.tree, _ = parser.ParseFile(f.set, f.path, f.data, parser.SkipObjectResolution)
+		f.imports = map[string]string{}
+		for _, im := range f.tree.Imports {
+			p := lit(im.Path)
+			name := path.Base(p)
+			if targets := r.packages[p]; len(targets) > 0 {
+				name = targets[0].name
+			}
+			if im.Name != nil {
+				name = im.Name.Name
+			}
+			f.imports[name] = p
+		}
+		for _, decl := range f.tree.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Body == nil {
+					continue
+				}
+				m := &method{f, d, f.loc(d, functionName(d, f.text))}
+				recv := ""
+				if d.Recv != nil && len(d.Recv.List) > 0 {
+					recv = ident(d.Recv.List[0].Type)
+				}
+				key := recv + "." + d.Name.Name
+				u.funcs[key] = append(u.funcs[key], m)
+				if recv == "" && d.Type.Results != nil && len(d.Type.Results.List) > 0 {
+					typ := ident(d.Type.Results.List[0].Type)
+					if typ != "" {
+						u.factories[typ] = append(u.factories[typ], m)
+					}
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if v, ok := spec.(*ast.ValueSpec); ok {
+						for i, id := range v.Names {
+							if v.Type != nil {
+								u.globals[id.Name] = typeExpr{f, v.Type}
+							} else if i < len(v.Values) {
+								u.globals[id.Name] = typeExpr{f, v.Values[i]}
+							}
+						}
+					}
+					t, ok := spec.(*ast.TypeSpec)
+					if !ok {
+						continue
+					}
+					name := t.Name.Name
+					if t.Assign.IsValid() {
+						u.aliases[name] = typeExpr{f, t.Type}
+					}
+					switch typ := t.Type.(type) {
+					case *ast.StructType:
+						fields := map[string]typeExpr{}
+						for _, v := range typ.Fields.List {
+							for _, field := range v.Names {
+								fields[field.Name] = typeExpr{f, v.Type}
+							}
+						}
+						u.fields[name] = fields
+					case *ast.InterfaceType:
+						u.interfaces[name] = true
+					}
+				}
+			}
+		}
+	}
+}
+func (r *resolver) imports(f *source, id string) []*unit {
+	targets := r.packages[f.imports[id]]
+	for _, p := range targets {
+		if p.repo == f.repo {
+			return []*unit{p}
+		}
+	}
+	return targets
+}
+func (r *resolver) types(f *source, e ast.Expr, depth int) []named {
+	if depth > 16 {
+		return nil
+	}
+	var out []named
+	switch v := bare(e).(type) {
+	case *ast.Ident:
+		out = []named{{f.unit, v.Name}}
+	case *ast.SelectorExpr:
+		for _, p := range r.imports(f, ident(v.X)) {
+			out = append(out, named{p, v.Sel.Name})
+		}
+	}
+	var result []named
+	for _, t := range out {
+		r.load(t.pkg)
+		if alias, ok := t.pkg.aliases[t.name]; ok {
+			result = append(result, r.types(alias.file, alias.expr, depth+1)...)
+		} else {
+			result = append(result, t)
+		}
+	}
+	return result
+}
+
+type env map[string][]named
+
+func (r *resolver) infer(f *source, e ast.Expr, vars env, depth int) []named {
+	if depth > 16 {
+		return nil
+	}
+	switch v := bare(e).(type) {
+	case *ast.Ident:
+		if values, ok := vars[v.Name]; ok {
+			return values
+		}
+		if global, ok := f.globals[v.Name]; ok {
+			switch bare(global.expr).(type) {
+			case *ast.CallExpr, *ast.CompositeLit:
+				return r.infer(global.file, global.expr, vars, depth+1)
+			default:
+				return r.types(global.file, global.expr, 0)
+			}
+		}
+		return nil
+	case *ast.CompositeLit:
+		return r.types(f, v.Type, 0)
+	case *ast.SelectorExpr:
+		var out []named
+		for _, base := range r.infer(f, v.X, vars, depth+1) {
+			if field, ok := base.pkg.fields[base.name][v.Sel.Name]; ok {
+				out = append(out, r.types(field.file, field.expr, 0)...)
+			}
+		}
+		return out
+	case *ast.CallExpr:
+		if ident(v.Fun) == "new" && len(v.Args) == 1 {
+			return r.types(f, v.Args[0], 0)
+		}
+		var out []named
+		for _, fn := range r.direct(f, v.Fun, vars, depth+1) {
+			if results := fn.decl.Type.Results; results != nil && len(results.List) > 0 {
+				out = append(out, r.types(fn.src, results.List[0].Type, 0)...)
+			}
+		}
+		return out
+	}
+	return nil
+}
+func (r *resolver) direct(f *source, e ast.Expr, vars env, depth int) []*method {
+	switch v := bare(e).(type) {
+	case *ast.Ident:
+		return f.funcs["."+v.Name]
+	case *ast.SelectorExpr:
+		var out []*method
+		if id := ident(v.X); id != "" && f.imports[id] != "" && vars[id] == nil {
+			for _, u := range r.imports(f, id) {
+				r.load(u)
+				out = append(out, u.funcs["."+v.Sel.Name]...)
+			}
+		} else {
+			for _, t := range r.infer(f, v.X, vars, depth+1) {
+				out = append(out, t.pkg.funcs[t.name+"."+v.Sel.Name]...)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// Walk lexical blocks with independent bindings, including returned handler closures.
+func (r *resolver) walk(m *method, visit func(ast.Node, env)) {
+	f := m.src
+	vars := env{}
+	params := func(list *ast.FieldList) {
+		if list != nil {
+			for _, p := range list.List {
+				for _, n := range p.Names {
+					vars[n.Name] = r.types(f, p.Type, 0)
+				}
+			}
+		}
+	}
+	params(m.decl.Recv)
+	params(m.decl.Type.Params)
+	var stack []env
+	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+		if n == nil {
+			vars = stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, vars)
+		switch s := n.(type) {
+		case *ast.BlockStmt, *ast.IfStmt, *ast.FuncLit, *ast.ForStmt, *ast.RangeStmt:
+			cp := env{}
+			for k, v := range vars {
+				cp[k] = v
+			}
+			vars = cp
+			if closure, ok := s.(*ast.FuncLit); ok {
+				params(closure.Type.Params)
+			}
+		case *ast.AssignStmt:
+			for i, l := range s.Lhs {
+				id, ok := l.(*ast.Ident)
+				if !ok || id.Name == "_" || i >= len(s.Rhs) {
+					continue
+				}
+				vars[id.Name] = r.infer(f, s.Rhs[i], vars, 0)
+			}
+		case *ast.ValueSpec:
+			for i, id := range s.Names {
+				if s.Type != nil {
+					vars[id.Name] = r.types(f, s.Type, 0)
+				} else if i < len(s.Values) {
+					vars[id.Name] = r.infer(f, s.Values[i], vars, 0)
+				}
+			}
+		}
+		visit(n, vars)
+		return true
+	})
+}
+func (r *resolver) concrete(t named) []named {
+	if !t.pkg.interfaces[t.name] {
+		return []named{t}
+	}
+	var out []named
+	for _, factory := range t.pkg.factories[t.name] {
+		r.walk(factory, func(n ast.Node, vars env) {
+			ret, ok := n.(*ast.ReturnStmt)
+			if !ok || len(ret.Results) == 0 {
+				return
+			}
+			for _, v := range r.infer(factory.src, ret.Results[0], vars, 0) {
+				if !v.pkg.interfaces[v.name] && !slices.Contains(out, v) {
+					out = append(out, v)
+				}
+			}
+		})
+	}
+	return out
+}
+
+func Trace(paths []string, o TraceOptions) (CallGraph, error) {
+	var graph CallGraph
+	if o.Func == "" || o.Depth < 1 || o.Depth > 64 {
+		return graph, fmt.Errorf("需要 -func 入口名和 1 到 64 的追踪深度")
+	}
+	r := resolver{dirs: map[string]*unit{}, packages: map[string][]*unit{}, services: map[named]service{}, bindings: map[string][]registration{}, config: o}
+	ws, err := index(paths, r.collect)
+	if err != nil {
+		return graph, err
+	}
+	graph = CallGraph{Version: 1, Roots: ws.Roots, Repositories: ws.Repositories, Warnings: ws.Warnings}
+	var entries []*method
+	for _, f := range r.entries {
+		r.load(f.unit)
+		for _, methods := range f.funcs {
+			for _, m := range methods {
+				if m.src == f && (o.Line == 0 || o.Line == m.loc.Line) && (m.loc.Name == o.Func || m.decl.Name.Name == o.Func) {
+					entries = append(entries, m)
+				}
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return graph, fmt.Errorf("未找到入口 %s，请检查路径或刷新索引", o.Func)
+	}
+	if len(entries) > 1 {
+		return graph, fmt.Errorf("入口 %s 匹配 %d 个函数，请用 -root、-file 和 -line 限定入口", o.Func, len(entries))
+	}
+	r.discover()
+	queue := []*method{entries[0]}
+	ids := map[*method]int{entries[0]: 0}
+	depths := []int{0}
+	graph.Nodes = append(graph.Nodes, entries[0].loc)
+	for i := 0; i < len(queue); i++ {
+		m := queue[i]
+		f := m.src
+		if depths[i] >= o.Depth {
+			graph.Truncated = true
+			continue
+		}
+		r.walk(m, func(n ast.Node, vars env) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return
+			}
+			line := f.line(call)
+			gap := func(name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) }
+			connect := func(dst *method, e CallEdge) {
+				id, ok := ids[dst]
+				if !ok {
+					if len(queue) >= 500 {
+						graph.Truncated = true
+						return
+					}
+					id = len(queue)
+					ids[dst] = id
+					queue = append(queue, dst)
+					depths = append(depths, depths[i]+1)
+					graph.Nodes = append(graph.Nodes, dst.loc)
+				}
+				e.From = i
+				e.To = id
+				e.Line = line
+				graph.Edges = append(graph.Edges, e)
+			}
+			sel, isSel := bare(call.Fun).(*ast.SelectorExpr)
+			if isSel {
+				receivers := r.infer(f, sel.X, vars, 0)
+				handled := false
+				for _, t := range receivers {
+					if svc, ok := r.services[t]; ok && svc.methods[sel.Sel.Name] {
+						handled = true
+						rpc := svc.wire + "." + sel.Sel.Name
+						var client *Location
+						for _, impl := range r.concrete(t) {
+							if decls := impl.pkg.funcs[impl.name+"."+sel.Sel.Name]; len(decls) == 1 {
+								client = &decls[0].loc
+								break
+							}
+						}
+						regs := r.bindings[svc.wire]
+						if len(regs) == 0 {
+							gap(rpc, "未找到可解析的服务注册")
+							continue
+						}
+						for _, reg := range regs {
+							targets := reg.impl.pkg.funcs[reg.impl.name+"."+sel.Sel.Name]
+							if len(targets) == 0 {
+								gap(rpc, "注册类型未找到具体方法")
+								continue
+							}
+							for _, dst := range targets {
+								connect(dst, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Registration: &reg.loc, Candidate: len(regs) > 1 || len(targets) > 1 || len(receivers) > 1})
+							}
+						}
+					} else if t.pkg.interfaces[t.name] {
+						handled = true
+						found := false
+						for _, impl := range r.concrete(t) {
+							for _, dst := range impl.pkg.funcs[impl.name+"."+sel.Sel.Name] {
+								connect(dst, CallEdge{Kind: "interface", Candidate: true})
+								found = true
+							}
+						}
+						if !found {
+							gap(t.name+"."+sel.Sel.Name, "接口绑定未知")
+						}
+					}
+				}
+				if handled {
+					return
+				}
+			}
+			targets := r.direct(f, call.Fun, vars, 0)
+			for _, dst := range targets {
+				// Constructor result types are used even when generated transport internals are skipped.
+				if results := dst.decl.Type.Results; results != nil && len(results.List) > 0 {
+					if _, ok := r.services[named{dst.src.unit, ident(results.List[0].Type)}]; ok {
+						continue
+					}
+				}
+				connect(dst, CallEdge{Kind: "go", Candidate: len(targets) > 1})
+			}
+			if len(targets) == 0 && isSel && f.imports[ident(sel.X)] != "" && strings.HasSuffix(sel.Sel.Name, "Client") && strings.HasPrefix(sel.Sel.Name, "New") {
+				gap(sel.Sel.Name, "客户端构造函数不在工作区")
+			}
+			if len(targets) == 0 && isSel && f.imports[ident(sel.X)] == "" {
+				gap(sel.Sel.Name, "接收者或方法未解析")
+			}
+		})
+	}
+	return graph, nil
+}

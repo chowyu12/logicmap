@@ -1,3 +1,4 @@
+import { openTrace } from "./trace.js";
 import { mount, inHub, backToHub, useIndex } from "./workspace.js";
 import { isTauri } from "@tauri-apps/api/core";
 import { graphlib, layout } from "@dagrejs/dagre";
@@ -92,7 +93,7 @@ export async function openProject() {
     document.body.classList.remove("loading");
   }
 }
-function load(r, line) {
+function load(r, line, root) {
   if (r.Version !== 1 || !r.Files?.length)
     throw Error("请使用 logicmap analyze -json 生成报告");
   const all = r.Files.flatMap((f) => f.Functions.map((g) => [f, g]));
@@ -122,8 +123,12 @@ function load(r, line) {
     if (line) backToHub();
     window.dispatchEvent(new Event("resize"));
   };
-  if (line) q("#open").remove();
-  else q("#open").onclick = openProject;
+  if (line) {
+    const trace = q("#open");
+    trace.textContent = "追踪调用链";
+    trace.onclick = () =>
+      openTrace({ index: root, path: file.Path, name: fn.Name, line: fn.Line });
+  } else q("#open").onclick = openProject;
   q("input").oninput = list;
   q("#functions").onclick = (e) => {
     const b = e.target.closest("[data-index]");

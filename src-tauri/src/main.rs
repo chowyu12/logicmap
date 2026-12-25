@@ -115,11 +115,42 @@ async fn analyze_file(
     let file = checked_go_file(&root, &path)?;
     run(&["analyze", "-json", "-func", &name], &[file])
 }
+#[tauri::command]
+async fn trace_calls(
+    state: tauri::State<'_, Roots>,
+    index: usize,
+    path: String,
+    name: String,
+    line: usize,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    let root = roots.get(index).ok_or("请重新打开工作区")?;
+    checked_go_file(root, &path)?;
+    run(
+        &[
+            "trace",
+            "-json",
+            "-root",
+            &index.to_string(),
+            "-file",
+            &path,
+            "-line",
+            &line.to_string(),
+            "-func",
+            &name,
+        ],
+        &roots,
+    )
+}
 fn main() {
     tauri::Builder::default()
         .manage(Roots::default())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![workspace, analyze_file])
+        .invoke_handler(tauri::generate_handler![
+            workspace,
+            analyze_file,
+            trace_calls
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start LogicMap");
 }

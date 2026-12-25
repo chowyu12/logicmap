@@ -1,0 +1,149 @@
+#trace:not(:empty) {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: white;
+}
+body:has(#trace:not(:empty)) #project {
+  visibility: hidden;
+}
+#trace header button {
+  margin-left: auto;
+}
+#trace header b {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-width: 36%;
+}
+#trace > p {
+  padding: 26px;
+}
+.traceLayout {
+  display: grid;
+  height: calc(100dvh - 62px);
+  grid-template-columns: clamp(230px, 22vw, 345px) minmax(0, 1fr) clamp(
+      300px,
+      28vw,
+      490px
+    );
+}
+.traceLayout > div {
+  min-width: 0;
+  overflow: auto;
+}
+.traceMenu,
+.tracePath {
+  display: flex;
+  flex-direction: column;
+}
+.traceMenu {
+  padding: 14px;
+}
+.traceMenu .tabs button {
+  flex: 1;
+  padding: 8px;
+}
+#targets,
+#steps {
+  overflow: auto;
+  flex: 1;
+}
+#targets button,
+.step {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#targets b {
+  font: 600 12px/1.55 var(--mono);
+}
+#trace small {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.tracePath {
+  border-inline: 1px solid var(--line);
+  background: radial-gradient(#dce2ee 0.85px, transparent 1px) #f8fafe;
+  background-size: 18px 18px;
+}
+.tracePath .panelTitle {
+  background: white;
+}
+#steps {
+  padding: 24px clamp(16px, 3vw, 54px);
+}
+.step {
+  border: 1px solid #d8e2f1;
+  background: white;
+  box-shadow: 0 2px 5px #1326440a;
+  border-radius: 12px;
+  max-width: 540px;
+  margin: auto;
+}
+.step.selected {
+  border-color: #3566f6;
+  box-shadow: 0 0 0 3px #3566f61a;
+}
+.step b {
+  display: block;
+  font: 600 14px/1.4 var(--mono);
+  color: #1a2c4c;
+}
+.step small:first-child {
+  color: #3566e6;
+  margin: 0 0 6px;
+}
+.connector {
+  padding: 15px 0;
+  text-align: center;
+  font-size: 12px;
+  color: #60728b;
+  overflow-wrap: anywhere;
+}
+.wire {
+  color: #6942ce;
+  font-weight: 600;
+}
+#evidence {
+  padding: 22px;
+  overflow-wrap: anywhere;
+}
+#evidence .primary {
+  margin: 15px 0;
+}
+#evidence pre {
+  background: #f6f8fc;
+  overflow: auto;
+  max-height: 50vh;
+  padding: 10px;
+  font: 12px/1.7 var(--mono);
+  tab-size: 2;
+}
+.contract {
+  background: #f4f2ff;
+  color: #5c40a2;
+  padding: 15px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.contract h4 {
+  padding-top: 10px;
+  margin: 12px 0 5px;
+  color: #52627a;
+  font-size: 12px;
+}
+#evidence .next {
+  white-space: normal;
+  text-align: left;
+  word-break: break-word;
+}
+#evidence summary {
+  cursor: pointer;
+  margin: 18px 0;
+  color: #7e5b29;
+}
