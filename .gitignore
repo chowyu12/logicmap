@@ -1,0 +1,5 @@
+node_modules/
+dist/
+data.json
+LogicMap.html
+.DS_Store
