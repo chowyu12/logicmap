@@ -27,6 +27,12 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 	// A retry, fallback RPC or business operation must stay visible.
 	for _, v := range f.Nodes {
 		id := v.ID
+		// The callee body follows immediately. Keep this wrapper in Details
+		// instead of restating the technical function name as a business action.
+		if v.Kind == "业务处理" && !v.Candidate && len(out[id]) == 1 && v.resume == 0 && f.Nodes[out[id][0].To-1].Function != v.Function {
+			skip[id] = out[id][0].To
+			continue
+		}
 		if v.Candidate {
 			continue
 		}
@@ -138,7 +144,7 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 
 func routine(v FlowNode) bool {
 	switch v.Kind {
-	case "日志", "跳转":
+	case "日志", "跳转", "清理", "字段读取":
 		return true
 	case "返回":
 		return v.Text == "响应，错误" || v.Text == "响应，转换服务错误"
@@ -146,6 +152,11 @@ func routine(v FlowNode) bool {
 		switch v.Text {
 		case "解析请求参数", "处理字符串字段", "校验请求", "校验参数", "校验输入", "设置Content-Type", "转换服务错误", "格式化整数", "去除首尾字符空白", "初始化容器":
 			return true
+		}
+		for _, prefix := range []string{"select ", "delete from ", "insert into ", "update "} {
+			if strings.HasPrefix(strings.ToLower(v.Text), prefix) {
+				return true
+			}
 		}
 		return strings.HasPrefix(v.Text, "去除首尾字符") || strings.HasPrefix(v.Text, "读取 HTTP 头中的") || strings.HasPrefix(v.Text, "按年-月-日解析请求")
 	}

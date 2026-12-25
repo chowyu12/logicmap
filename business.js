@@ -1,5 +1,6 @@
 import { graphlib, layout } from "@dagrejs/dagre";
 import "./business.css";
+import { workflowLayout } from "./workflow-layout.js";
 
 const esc = (s) =>
   String(s)
@@ -11,6 +12,11 @@ const hue = (k) =>
   ({
     接收请求: "blue",
     数据库查询: "green",
+    数据库写入: "green",
+    Redis: "red",
+    对象存储: "green",
+    HTTP: "purple",
+    回调: "gold",
     查询数据: "purple",
     批量处理: "blue",
     返回结果: "green",
@@ -43,18 +49,23 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const links = Nodes.map(() => []);
   for (const e of Edges || []) links[e.From - 1].push(e);
   const mode = flow.StageCount ? "stage" : Nodes[0].SourceID ? "core" : "full";
+  const lanes = mode === "stage" && !flow.Open;
+  const resources = Nodes.filter((n) => n.Database || n.Resource);
   const jumps = flow.StageCount
     ? Nodes
-    : Nodes.filter((n) =>
-        [
-          "入口",
-          "数据库查询",
-          "业务处理",
-          "gRPC",
-          "判定规则",
-          "统计",
-          "结束",
-        ].includes(n.Kind),
+    : Nodes.filter(
+        (n) =>
+          [
+            "入口",
+            "数据库查询",
+            "业务处理",
+            "gRPC",
+            "判定规则",
+            "统计",
+            "结束",
+          ].includes(n.Kind) ||
+          n.Resource ||
+          n.Database,
       );
   host.innerHTML = `<div class="flowTools">
  <div class="flowModes">${[
@@ -70,6 +81,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
  ${flow.Open ? `<button class="flowSwitch" data-collapse>收起阶段 ${flow.Open}</button>` : ""}
  <select aria-label="定位流程阶段">${jumps.map((n) => `<option value="${n.ID}">${n.ID} · ${esc(n.Kind)}　${esc(n.Text)}</option>`).join("")}</select>
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
+ ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.Text)}">${n.ID} · ${esc(n.Database ? (n.Database.Operation || "查询") + " " + n.Database.Tables.join("、") : n.Resource.System + " " + n.Resource.Operation)}</button>`).join("")}</div>` : ""}
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
  <div class="flowInfo">${flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
@@ -88,9 +100,10 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
       ranker: "tight-tree",
     })
     .setDefaultEdgeLabel(() => ({}));
+  plane.classList.toggle("swim", !!lanes);
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)
@@ -111,7 +124,18 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
     ),
   );
   layout(graph);
-  const { width, height } = graph.graph();
+  const swim = lanes ? workflowLayout(graph, Nodes, Edges || []) : null;
+  const { width, height } = swim || graph.graph();
+  if (swim)
+    plane.insertAdjacentHTML(
+      "afterbegin",
+      swim.lanes
+        .map(
+          (l, i) =>
+            `<div class="workflowLane ${l.key}" style="left:${i * swim.pitch}px;width:${swim.pitch}px"><strong>${l.label}</strong></div>`,
+        )
+        .join(""),
+    );
   plane.style.width = width + "px";
   plane.style.height = height + "px";
   for (const card of cards) {
@@ -122,7 +146,12 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const paths = graph
     .edges()
     .map((edge) => {
-      const { points, x, y, width: w } = graph.edge(edge),
+      const {
+          points,
+          x,
+          y,
+          width: w,
+        } = swim?.paths[+edge.name] || graph.edge(edge),
         e = Edges[+edge.name];
       const color =
         e.Label === "是" ? "#16886e" : e.Label === "否" ? "#c67737" : "#8194b1";
@@ -164,6 +193,8 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
         "lit",
         +line.dataset.from === id || +line.dataset.to === id,
       );
+    for (const button of host.querySelectorAll("[data-resource]"))
+      button.classList.toggle("active", +button.dataset.resource === id);
     if (jumps.includes(n)) select.value = String(id);
     if (notify) onPick(n, links[id - 1], focus, expand);
   }
@@ -171,13 +202,15 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   host.onclick = (e) => {
     const b = e.target.closest("button");
     if (!b) return;
+    if (b.dataset.resource) return focus(+b.dataset.resource);
     if (b.dataset.modeFlow) return switchFlow(active, b.dataset.modeFlow);
     if (b.hasAttribute("data-collapse"))
       return switchFlow(Nodes.find((n) => n.StageID === flow.Open).ID, "stage");
     if (b.dataset.node) {
       if (
         Nodes[+b.dataset.node - 1].Steps &&
-        !Nodes[+b.dataset.node - 1].Database
+        !Nodes[+b.dataset.node - 1].Database &&
+        !Nodes[+b.dataset.node - 1].Resource
       )
         return switchFlow(+b.dataset.node, "expand");
       focus(+b.dataset.node, scale < 0.62, true, true);
@@ -220,7 +253,10 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
       paper.onpointermove = null;
     };
   };
-  zoom(Math.min(1, Math.max(0.8, paper.clientWidth / width)), false);
+  zoom(
+    Math.min(1, Math.max(lanes ? 0.68 : 0.8, (paper.clientWidth - 12) / width)),
+    false,
+  );
   return () => focus(initial);
 }
 export { hue as flowHue };

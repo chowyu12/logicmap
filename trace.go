@@ -71,7 +71,11 @@ func writeGraph(w io.Writer, g analysis.CallGraph, jsonMode bool, rpc string) er
 			n := g.Nodes[id]
 			fmt.Fprintf(w, "\n%s · [%d] %s:%d %s\n", n.Name, n.Root, n.Path, n.Line, g.Logic[id].Purpose)
 			for _, s := range g.Logic[id].Steps {
-				fmt.Fprintf(w, "%sL%d %s  %s\n", strings.Repeat("  ", s.Depth), s.Line, s.Kind, s.Text)
+				span := fmt.Sprintf("L%d", s.Line)
+				if s.EndLine > s.Line {
+					span += fmt.Sprintf("–%d", s.EndLine)
+				}
+				fmt.Fprintf(w, "%s%s %s  %s\n", strings.Repeat("  ", s.Depth), span, s.Kind, s.Text)
 			}
 		}
 		if g.Truncated {

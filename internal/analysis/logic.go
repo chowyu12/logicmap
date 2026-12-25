@@ -8,8 +8,8 @@ import (
 )
 
 type LogicStep struct {
-	Line, Depth int
-	Kind, Text  string
+	Line, Depth, EndLine int
+	Kind, Text           string
 }
 type Implementation struct {
 	Purpose   string
@@ -23,7 +23,7 @@ type logicReader struct {
 }
 
 func (b *logicReader) add(n ast.Node, d int, k, text string) {
-	b.result.Steps = append(b.result.Steps, LogicStep{b.f.line(n), d, k, text})
+	b.result.Steps = append(b.result.Steps, LogicStep{Line: b.f.line(n), EndLine: statementEnd(b.f, n), Depth: d, Kind: k, Text: text})
 }
 func (b *logicReader) raw(n ast.Node) string { return strings.Join(strings.Fields(b.f.text(n)), " ") }
 func (b *logicReader) expr(e ast.Expr) string {
@@ -225,6 +225,7 @@ func (b *logicReader) block(list []ast.Stmt, depth int) {
 			if len(s.Results) > 0 && len(values) == 0 {
 				continue
 			}
+			start := s.Pos()
 			label := "返回"
 			if len(s.Results) == 2 && b.raw(s.Results[0]) == "nil" && b.raw(s.Results[1]) != "nil" {
 				label = "提前返回"
@@ -237,6 +238,7 @@ func (b *logicReader) block(list []ast.Stmt, depth int) {
 			}
 			if i > 0 && len(values) > 0 {
 				if prev, ok := list[i-1].(*ast.AssignStmt); ok && len(prev.Lhs) == 1 && len(prev.Rhs) == 1 && ident(prev.Lhs[0]) != "" && ident(prev.Lhs[0]) == values[0] && (prev.Tok == token.DEFINE || prev.Tok == token.ASSIGN) {
+					start = prev.Pos()
 					values[0] = b.expr(prev.Rhs[0])
 					b.result.Steps = b.result.Steps[:len(b.result.Steps)-1]
 				}
@@ -251,6 +253,7 @@ func (b *logicReader) block(list []ast.Stmt, depth int) {
 				}
 			}
 			b.add(s, depth, label, strings.Join(values, "，"))
+			b.result.Steps[len(b.result.Steps)-1].Line = b.f.set.PositionFor(start, false).Line
 		case *ast.ExprStmt:
 			kind := "执行"
 			if call, ok := s.X.(*ast.CallExpr); ok {
@@ -304,7 +307,7 @@ func (g *CallGraph) overview() {
 		}
 		target := e.To
 		for _, a := range g.Edges {
-			if a.From == e.To && strings.HasSuffix(g.Nodes[a.To].Name, "."+method) {
+			if a.From == e.To && strings.EqualFold(g.Nodes[a.To].Name[strings.LastIndex(g.Nodes[a.To].Name, ".")+1:], method) {
 				target = a.To
 				break
 			}
@@ -333,6 +336,9 @@ func (g *CallGraph) overview() {
 			}
 			for _, e := range g.Edges {
 				if e.From == id && e.Line == s.Line {
+					if strings.HasSuffix(g.Nodes[e.To].Path, ".pb.go") {
+						continue
+					}
 					for _, child := range g.Logic[e.To].Steps {
 						if child.Kind == "如果" {
 							add(e.To)
@@ -428,7 +434,7 @@ func decisions(steps []LogicStep) []LogicStep {
 			continue
 		}
 		if i == len(steps)-1 && s.Kind == "最终返回" && len(rows) > 0 {
-			return append(rows, LogicStep{Line: s.Line, Kind: "其余情况", Text: s.Text})
+			return append(rows, LogicStep{Line: s.Line, EndLine: s.EndLine, Kind: "其余情况", Text: s.Text})
 		}
 		if s.Kind != "如果" || i+1 >= len(steps) {
 			return nil
@@ -438,7 +444,25 @@ func decisions(steps []LogicStep) []LogicStep {
 		if ret.Depth != 1 || ret.Kind != "返回" {
 			return nil
 		}
-		rows = append(rows, LogicStep{Line: s.Line, Kind: s.Text, Text: ret.Text})
+		rows = append(rows, LogicStep{Line: s.Line, EndLine: ret.EndLine, Kind: s.Text, Text: ret.Text})
 	}
 	return nil
+}
+
+// Select only the controlling expression, never both branches of a decision.
+func statementEnd(f *source, n ast.Node) int {
+	end := n.End()
+	switch v := n.(type) {
+	case *ast.IfStmt:
+		end = v.Cond.End()
+	case *ast.ForStmt:
+		end = v.Body.Lbrace
+	case *ast.RangeStmt:
+		end = v.Body.Lbrace
+	case *ast.SwitchStmt:
+		end = v.Body.Lbrace
+	case *ast.FuncDecl, *ast.BlockStmt:
+		return f.line(n)
+	}
+	return max(f.line(n), f.set.PositionFor(end, false).Line)
 }

@@ -13,6 +13,9 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	Engine                    string   `json:",omitempty"`
+	Operation                 string   `json:",omitempty"`
+	Writes                    []string `json:",omitempty"`
 	references                []columnRef
 	Path                      []string
 	Tables                    []string
@@ -36,7 +39,12 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 		}
 	}
 	add("调用路径", q.Path)
-	add("查询表", q.Tables)
+	if q.Operation != "" {
+		add(q.Operation+"表", q.Tables)
+		add("写入列", q.Writes)
+	} else {
+		add("查询表", q.Tables)
+	}
 	if q.Count {
 		add("查询方式", []string{"统计符合条件的记录数，并查询明细"})
 	}
@@ -58,14 +66,25 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 }
 func (q *DatabaseQuery) summary() string {
 	action := "查询"
+	if q.Operation != "" {
+		action = q.Operation
+	}
 	if q.Count {
 		action = "统计并查询"
+	}
+	if q.Engine != "" {
+		action += " " + q.Engine
 	}
 	s := action + " " + strings.Join(q.Tables, "、")
 	if q.Order != "" {
 		s += "，" + q.Order
 	}
-	if q.Pagination != "" {
+	if q.Pagination == "仅取一条" || strings.EqualFold(q.Pagination, "分页子句 limit 1") {
+		if len(q.Filters) == 1 && strings.HasPrefix(q.Filters[0], "满足 ") {
+			s += "，" + strings.TrimSuffix(strings.ReplaceAll(q.Filters[0], "`", ""), " = ?") + " 条件"
+		}
+		s += "，仅取一条"
+	} else if q.Pagination != "" {
 		s += "，支持分页"
 	}
 	return s
@@ -88,6 +107,13 @@ var (
 
 func orderText(order string) string {
 	order = strings.TrimSpace(strings.ReplaceAll(order, "`", ""))
+	if strings.Contains(order, ",") {
+		var parts []string
+		for _, part := range strings.Split(order, ",") {
+			parts = append(parts, strings.TrimPrefix(orderText(part), "按 "))
+		}
+		return "按 " + strings.Join(parts, "、")
+	}
 	if !orderField.MatchString(order) {
 		return "按 " + order + " 排序"
 	}
@@ -129,7 +155,7 @@ func literalQuery(sql string) *DatabaseQuery {
 		q.Columns = append(q.Columns, strings.TrimSpace(col))
 	}
 	if m := sqlWhere.FindStringSubmatch(sql); m != nil {
-		q.Filters = []string{"满足 " + m[1]}
+		q.Filters = []string{"满足 " + strings.TrimSpace(m[1])}
 	}
 	if m := sqlOrder.FindStringSubmatch(sql); m != nil {
 		q.Order = orderText(m[1])
@@ -152,26 +178,6 @@ func (b *flowBuilder) discoverQueries(mark func(int)) {
 		incoming[e.To] = append(incoming[e.To], e)
 	}
 	for i, m := range b.methods {
-		// Bind a literal only to an actual query argument, never a log string.
-		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			switch shortName(c.Fun) {
-			case "Query", "QueryContext", "QueryRow", "QueryRowContext", "Get", "GetContext", "Select", "SelectContext", "Raw":
-				for _, a := range c.Args {
-					if q := literalQuery(sqlArgument(m, a)); q != nil {
-						q.evidence(m, c, "执行查询")
-						q.response(b.graph.API)
-						b.queries[dbSite{i, c.Lparen}] = q
-						mark(i)
-						break
-					}
-				}
-			}
-			return true
-		})
 		if m.decl.Recv == nil || !strings.Contains(m.src.text(m.decl.Body), "=") {
 			continue
 		}
@@ -226,7 +232,7 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	seen := map[int]bool{id: true}
 	var tableKey, orderKey, limitKey, offsetExpr, pageKey, projectionKey string
 	positive := map[string]bool{}
-	var countSQL, rowsSQL, executes bool
+	var countSQL, rowsSQL, executes, readsCount bool
 	for j := 0; j < len(queue); j++ {
 		k := queue[j]
 		h := b.methods[k]
@@ -255,6 +261,11 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 			switch shortName(c.Fun) {
 			case "Get", "GetContext", "Select", "SelectContext", "Query", "QueryContext", "QueryRow", "QueryRowContext":
 				executes = true
+				for _, a := range c.Args {
+					if strings.Contains(strings.ToLower(shortName(a)), "count") || strings.Contains(strings.ToLower(lit(a)), "count(") {
+						readsCount = true
+					}
+				}
 				q.evidence(h, c, "执行查询")
 				for _, edge := range b.calls[k][c.Lparen] {
 					dst := b.methods[edge.To]
@@ -342,7 +353,7 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	if len(q.Tables) != 1 {
 		return nil
 	}
-	q.Count = countSQL
+	q.Count = countSQL && readsCount
 	q.evidence(m, m.decl, "模型查询")
 	caller := b.methods[edge.From]
 	var call *ast.CallExpr
@@ -361,6 +372,23 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	ast.Inspect(call, func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
 			values[ident(kv.Key)] = kv.Value
+		}
+		if obj, ok := n.(*ast.CompositeLit); ok {
+			var key, value string
+			for _, elt := range obj.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					switch strings.ToLower(ident(kv.Key)) {
+					case "fieldname", "column":
+						key = lit(kv.Value)
+					case "value":
+						value = caller.src.text(kv.Value)
+					}
+				}
+			}
+			if key != "" && value != "" {
+				q.Filters = append(q.Filters, key+" · "+value)
+				q.references = append(q.references, columnRef{key, "筛选"})
+			}
 		}
 		if c, ok := n.(*ast.CallExpr); ok {
 			for _, e := range b.calls[edge.From][c.Lparen] {
@@ -416,6 +444,11 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 			parts = append(parts, prefix+"偏移量为 "+offsetExpr)
 		}
 		q.Pagination = strings.Join(parts, "，")
+	}
+	if n := assignments[limitKey]; n != nil && m.src.text(n) == "1" {
+		q.Pagination = "仅取一条"
+	} else if !q.Count && values[limitKey] == nil && assignments[limitKey] == nil && values[pageKey] == nil {
+		q.Pagination = ""
 	}
 	q.response(b.graph.API)
 	if explicit := values[projectionKey]; explicit != nil {
@@ -498,6 +531,77 @@ func (q *DatabaseQuery) addConditions(b *flowBuilder, id int, model *unit) {
 		}
 	}
 	before := len(q.Filters)
+	// Bind literal column/value pairs, including conditions built by ranging
+	// over a slice of field descriptors. Require the loop to consume the key.
+	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+		add := func(key, val, op string) {
+			if key != "" && val != "" {
+				q.Filters = append(q.Filters, key+" · "+op+val)
+				q.references = append(q.references, columnRef{key, "筛选"})
+			}
+		}
+		switch x := n.(type) {
+		case *ast.RangeStmt:
+			values, ok := bare(x.X).(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			var keyField, valField string
+			ast.Inspect(x.Body, func(v ast.Node) bool {
+				kv, ok := v.(*ast.KeyValueExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := kv.Value.(*ast.SelectorExpr); ok && ident(sel.X) == ident(x.Value) {
+					switch strings.ToLower(ident(kv.Key)) {
+					case "fieldname", "column":
+						keyField = sel.Sel.Name
+					case "value":
+						valField = sel.Sel.Name
+					}
+				}
+				return true
+			})
+			if keyField == "" || valField == "" {
+				return true
+			}
+			for _, entry := range values.Elts {
+				if obj, ok := bare(entry).(*ast.CompositeLit); ok {
+					var key, val string
+					for _, elt := range obj.Elts {
+						if kv, ok := elt.(*ast.KeyValueExpr); ok {
+							switch ident(kv.Key) {
+							case keyField:
+								key = lit(kv.Value)
+							case valField:
+								val = shortName(kv.Value)
+								if c, ok := kv.Value.(*ast.CallExpr); ok {
+									val = strings.TrimPrefix(shortName(c.Fun), "Get")
+								}
+							}
+						}
+					}
+					add(key, val, "")
+				}
+			}
+		case *ast.CompositeLit:
+			var key, val, op string
+			for _, elt := range x.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					switch strings.ToLower(ident(kv.Key)) {
+					case "fieldname", "column":
+						key = lit(kv.Value)
+					case "value":
+						val = m.src.text(kv.Value)
+					case "operator":
+						op = ops[constants[shortName(kv.Value)]]
+					}
+				}
+			}
+			add(key, val, op)
+		}
+		return true
+	})
 	guards := b.omittedValues()
 	hasRange := false
 	ast.Inspect(m.decl.Body, func(n ast.Node) bool {

@@ -238,6 +238,9 @@ func (r *resolver) load(u *unit) {
 					case *ast.StructType:
 						fields := map[string]typeExpr{}
 						for _, v := range typ.Fields.List {
+							if len(v.Names) == 0 && shortName(v.Type) != "" {
+								fields[shortName(v.Type)] = typeExpr{f, v.Type}
+							}
 							for _, field := range v.Names {
 								fields[field.Name] = typeExpr{f, v.Type}
 							}

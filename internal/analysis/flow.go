@@ -16,22 +16,26 @@ type BusinessFlow struct {
 	Partial bool
 }
 type FlowNode struct {
-	Database           *DatabaseQuery `json:",omitempty"`
-	Steps              []int          `json:",omitempty"`
-	SourceID           int            `json:",omitempty"`
-	Details            []FlowNode     `json:",omitempty"`
-	resume             int
-	ID, Function, Line int
-	Kind, Text         string
-	Candidate          bool
+	Origin                      string         `json:",omitempty"`
+	Lane                        string         `json:",omitempty"`
+	Resource                    *Resource      `json:",omitempty"`
+	Database                    *DatabaseQuery `json:",omitempty"`
+	Steps                       []int          `json:",omitempty"`
+	SourceID                    int            `json:",omitempty"`
+	Details                     []FlowNode     `json:",omitempty"`
+	resume                      int
+	ID, Function, Line, EndLine int
+	Kind, Text                  string
+	Candidate                   bool
 }
 type FlowLink struct {
 	From, To int
 	Label    string
 }
 type flowBuilder struct {
-	stack   []int
-	queries map[dbSite]*DatabaseQuery
+	stack     []int
+	queries   map[dbSite]*DatabaseQuery
+	resources map[dbSite]*Resource
 	BusinessFlow
 	graph          *CallGraph
 	methods        []*method
@@ -50,7 +54,24 @@ func (b *flowFrame) node(n ast.Node, kind, text string, next int) int {
 	if text == "" {
 		text = "处理数据"
 	}
-	b.Nodes = append(b.Nodes, FlowNode{ID: id, Function: b.id, Line: b.f.line(n), Kind: kind, Text: text})
+	lane := "业务处理"
+	if b.id == 0 {
+		lane = "入口"
+	}
+	if b.graph != nil && b.graph.Nodes[b.id].Repo != b.graph.Nodes[0].Repo {
+		lane = "下游服务"
+	}
+	switch kind {
+	case "数据库查询", "数据库写入", "Redis", "对象存储":
+		lane = "数据访问"
+	case "gRPC", "HTTP":
+		lane = "服务调用"
+	case "结束", "返回":
+		lane = "结果"
+	case "异常":
+		lane = "异常"
+	}
+	b.Nodes = append(b.Nodes, FlowNode{Lane: lane, ID: id, Function: b.id, Line: b.f.line(n), EndLine: statementEnd(b.f, n), Kind: kind, Text: text})
 	b.link(id, next, "")
 	return id
 }
@@ -85,6 +106,7 @@ func buildFlow(g *CallGraph, methods []*method) *BusinessFlow {
 		}
 	}
 	b.discoverQueries(mark)
+	b.discoverResources(mark)
 	// Preserve the ordinary Go calls between an HTTP handler and each RPC.
 	for i := 0; i < len(queue); i++ {
 		for _, p := range incoming[queue[i]] {
@@ -242,6 +264,7 @@ func (b *flowFrame) block(list []ast.Stmt, next int) int {
 					copy := *r
 					copy.Results = slices.Clone(r.Results)
 					copy.Results[0] = a.Rhs[0]
+					copy.Return = a.Pos()
 					s = &copy
 					i--
 				}
@@ -369,18 +392,43 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 		if b.id == 0 {
 			kind = "结束"
 		}
-		if len(s.Results) > 1 && ident(s.Results[0]) == "nil" && ident(s.Results[1]) != "nil" {
+		if len(s.Results) > 2 && ident(s.Results[0]) == "nil" && ident(s.Results[len(s.Results)-1]) == "nil" {
+			title = "空结果，" + title
+		}
+		if len(s.Results) > 1 && ident(s.Results[len(s.Results)-1]) != "nil" && (ident(s.Results[0]) == "nil" || shortNameFromCall(s.Results[len(s.Results)-1]) == "Errorf" || strings.HasSuffix(shortNameFromCall(s.Results[len(s.Results)-1]), "InvalidParameter")) {
 			kind = "异常"
+		}
+		if kind == "异常" && (len(s.Results) > 2 || shortNameFromCall(s.Results[len(s.Results)-1]) == "Errorf") {
+			title = b.phrase(s.Results[len(s.Results)-1])
 		}
 		if len(s.Results) == 1 && ident(s.Results[0]) == "nil" {
 			title = "返回空值"
 		}
+		if b.id != 0 && len(s.Results) == 2 && ident(s.Results[1]) == "nil" {
+			if call, ok := s.Results[0].(*ast.CallExpr); ok && len(call.Args) == 1 && (strings.Contains(shortName(call.Fun), "ToInfo") || strings.HasPrefix(shortName(call.Fun), "to") && strings.Contains(shortName(call.Fun), "From")) {
+				title = "转换后的详情"
+			}
+		}
 		if len(s.Results) == 0 && b.id != 0 {
 			return b.ret
+		}
+		if len(s.Results) == 1 {
+			if call, ok := s.Results[0].(*ast.CallExpr); ok && len(b.calls[b.id][call.Lparen]) == 1 && b.resources[dbSite{b.id, call.Lparen}] == nil && b.queries[dbSite{b.id, call.Lparen}] == nil {
+				for _, e := range b.calls[b.id][call.Lparen] {
+					if b.expand[e.To] && !b.active[e.To] && e.RPC == "" && !strings.HasSuffix(b.methods[e.To].src.path, ".pb.go") {
+						return b.callsIn(s, b.ret)
+					}
+				}
+			}
 		}
 		out := b.node(s, kind, title, b.ret)
 		return b.callsIn(s, out)
 	case *ast.AssignStmt:
+		if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+			if call, ok := s.Rhs[0].(*ast.CallExpr); ok && len(call.Args) == 0 && strings.EqualFold(strings.TrimPrefix(shortName(call.Fun), "Get"), ident(s.Lhs[0])) && strings.HasPrefix(shortName(call.Fun), "Get") && len(b.calls[b.id][call.Lparen]) == 1 && strings.HasSuffix(b.methods[b.calls[b.id][call.Lparen][0].To].src.path, ".pb.go") {
+				return b.node(s, "字段读取", "读取"+b.phrase(call), next)
+			}
+		}
 		if len(s.Rhs) == 1 && len(s.Lhs) == 2 {
 			if ix, ok := s.Rhs[0].(*ast.IndexExpr); ok {
 				return b.node(s, "处理", "按"+b.phrase(ix.Index)+"查找"+b.phrase(ix.X)+"，记录是否存在", next)
@@ -446,7 +494,29 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 			}
 		}
 		return next
-	case *ast.GoStmt, *ast.DeferStmt, *ast.SelectStmt, *ast.TypeSwitchStmt, *ast.LabeledStmt:
+	case *ast.DeferStmt:
+		closeOnly := shortName(s.Call.Fun) == "Close"
+		if fn, ok := s.Call.Fun.(*ast.FuncLit); ok {
+			closed, other := false, false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					name := shortName(c.Fun)
+					if name == "Close" {
+						closed = true
+					} else if !b.logCall(c) && name != "WithContext" && name != "WithFields" {
+						other = true
+					}
+				}
+				return true
+			})
+			closeOnly = closed && !other
+		}
+		if closeOnly {
+			return b.node(st, "清理", "退出时关闭资源", next)
+		}
+		b.Partial = true
+		return b.node(st, "待核实", "退出时执行 "+shortName(s.Call.Fun), next)
+	case *ast.GoStmt, *ast.SelectStmt, *ast.TypeSwitchStmt, *ast.LabeledStmt:
 		b.Partial = true
 		return b.node(st, "待核实", "异步、延迟或复杂分支，需核对执行顺序", next)
 	}
@@ -463,6 +533,37 @@ func quiet(c *ast.CallExpr) bool {
 }
 func (b *flowFrame) callsInArgs(c *ast.CallExpr, next int) int {
 	for i := len(c.Args) - 1; i >= 0; i-- {
+		if fn, ok := c.Args[i].(*ast.FuncLit); ok {
+			// A callback runs conditionally. Its returns join the call continuation.
+			hasEffect := false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if x, ok := n.(*ast.CallExpr); ok {
+					key := dbSite{b.id, x.Lparen}
+					if b.resources[key] != nil || b.queries[key] != nil {
+						hasEffect = true
+					}
+					for _, e := range b.calls[b.id][x.Lparen] {
+						if b.expand[e.To] {
+							hasEffect = true
+						}
+					}
+				}
+				return !hasEffect
+			})
+			if hasEffect {
+				inner := *b
+				inner.ret = next
+				inner.brk = 0
+				inner.cont = 0
+				entry := inner.block(fn.Body.List, next)
+				id := b.node(fn, "回调", "进入 "+shortName(c.Fun)+" 回调", 0)
+				b.Nodes[id-1].Candidate = true
+				b.link(id, entry, "执行")
+				b.link(id, next, "未执行")
+				next = id
+			}
+			continue
+		}
 		next = b.callsIn(c.Args[i], next)
 	}
 	return b.callsIn(c.Fun, next)
@@ -484,26 +585,55 @@ func (b *flowFrame) callsIn(n ast.Node, next int) int {
 	}
 	return next
 }
-func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
-	if q := b.queries[dbSite{b.id, c.Lparen}]; q != nil {
-		id := b.node(c, "数据库查询", q.summary(), next)
-		copyQuery := *q
-		path := []string{}
-		if b.graph.API != nil {
-			path = append(path, b.graph.API.Method+" "+b.graph.API.Path)
-		}
-		for i, fn := range b.stack {
-			if i > 0 {
-				for _, e := range b.graph.Edges {
-					if e.From == b.stack[i-1] && e.To == fn && e.RPC != "" {
-						path = append(path, "gRPC · "+e.RPC)
-						break
-					}
+func (b *flowFrame) callPath() []string {
+	path := []string{}
+	if b.graph.API != nil {
+		path = append(path, b.graph.API.Method+" "+b.graph.API.Path)
+	}
+	for i, fn := range b.stack {
+		if i > 0 {
+			for _, e := range b.graph.Edges {
+				if e.From == b.stack[i-1] && e.To == fn && e.RPC != "" {
+					path = append(path, "gRPC · "+e.RPC)
+					break
 				}
 			}
-			path = append(path, b.graph.Nodes[fn].Name)
 		}
-		copyQuery.Path = path
+		path = append(path, b.graph.Nodes[fn].Name)
+	}
+	return path
+}
+func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
+	if resource := b.resources[dbSite{b.id, c.Lparen}]; resource != nil {
+		r := *resource
+		r.Path = b.callPath()
+		var clients []string
+		candidate := false
+		for _, e := range b.calls[b.id][c.Lparen] {
+			clients = append(clients, b.graph.Nodes[e.To].Name)
+			candidate = candidate || e.Candidate
+		}
+		if len(clients) > 0 {
+			label := "客户端 · "
+			if candidate || len(clients) > 1 {
+				label = "候选客户端 · "
+			}
+			r.Path = append(r.Path, label+strings.Join(clients, " 或 "))
+		}
+		id := b.node(c, r.System, r.summary(), next)
+		b.Nodes[id-1].Resource = &r
+		b.Nodes[id-1].Candidate = candidate || len(clients) > 1
+		return id
+	}
+	if q := b.queries[dbSite{b.id, c.Lparen}]; q != nil {
+		kind := "数据库查询"
+		if q.Operation != "" {
+			kind = "数据库写入"
+		}
+		id := b.node(c, kind, q.summary(), next)
+		copyQuery := *q
+		copyQuery.Path = b.callPath()
+
 		b.Nodes[id-1].Database = &copyQuery
 		for _, edge := range b.calls[b.id][c.Lparen] {
 			copyQuery.Path = append(copyQuery.Path, b.graph.Nodes[edge.To].Name)
@@ -514,7 +644,11 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		return id
 	}
 	var starts []int
-	for _, e := range b.calls[b.id][c.Lparen] {
+	calls := b.calls[b.id][c.Lparen]
+	for _, e := range calls {
+		if e.RPC == "" && strings.HasSuffix(b.methods[e.To].src.path, ".pb.go") && strings.HasPrefix(shortName(c.Fun), "Get") {
+			continue
+		}
 		if !b.expand[e.To] || b.active[e.To] || len(b.Nodes) >= 1200 {
 			if b.active[e.To] || len(b.Nodes) >= 1200 {
 				b.Partial = true
@@ -531,8 +665,31 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		entry := b.function(e.To, next)
 		start := b.node(c, kind, title, entry)
 		b.Nodes[start-1].Candidate = e.Candidate
+		if len(calls) > 1 {
+			loc := b.graph.Nodes[e.To]
+			origin := loc.Path
+			if loc.Repo >= 0 && loc.Repo < len(b.graph.Repositories) {
+				if path := b.graph.Repositories[loc.Repo].Path; path != "" && path != "." {
+					origin = path
+				}
+			}
+			for k := before; k < start; k++ {
+				n := &b.Nodes[k]
+				if n.Origin == "" && (n.Database != nil || n.Resource != nil || n.Kind == "gRPC" || n.ID == start) {
+					n.Origin = origin
+					n.Candidate = true
+					if n.Database != nil {
+						n.Database.Path = append([]string{"候选来源 · " + origin}, n.Database.Path...)
+					}
+					if n.Resource != nil {
+						n.Resource.Path = append([]string{"候选来源 · " + origin}, n.Resource.Path...)
+					}
+				}
+			}
+		}
+
 		if kind == "业务处理" && validationCall(shortName(c.Fun)) && !slices.ContainsFunc(b.Nodes[before:start-1], func(n FlowNode) bool {
-			return n.Database != nil || n.Kind == "gRPC" || n.Kind == "候选" || n.Kind == "待核实"
+			return n.Resource != nil || n.Database != nil || n.Kind == "gRPC" || n.Kind == "候选" || n.Kind == "待核实"
 		}) {
 			b.Nodes[start-1].resume = next
 		}
@@ -544,7 +701,7 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 	if len(starts) == 1 {
 		return starts[0]
 	}
-	choice := b.node(c, "候选", "运行时选择具体实现", 0)
+	choice := b.node(c, "候选", "存在多个候选实现，实际调用取决于绑定", 0)
 	for _, id := range starts {
 		b.link(choice, id, "候选")
 	}
@@ -592,7 +749,7 @@ func (b *flowFrame) test(e ast.Expr, text string, yes, no int) int {
 				for i := len(rows) - 2; i >= 0; i-- {
 					row := rows[i]
 					label := strings.SplitN(row.Kind, " · ", 2)[0]
-					b.Nodes = append(b.Nodes, FlowNode{ID: len(b.Nodes) + 1, Function: id, Line: row.Line, Kind: "判断", Text: "是否满足：" + label})
+					b.Nodes = append(b.Nodes, FlowNode{ID: len(b.Nodes) + 1, Lane: "业务判断", Function: id, Line: row.Line, EndLine: row.EndLine, Kind: "判断", Text: "是否满足：" + label})
 					node := len(b.Nodes)
 					b.link(node, dest(row.Text), "是")
 					b.link(node, start, "否")
@@ -627,4 +784,11 @@ func validationCall(name string) bool {
 		return true
 	}
 	return false
+}
+
+func shortNameFromCall(e ast.Expr) string {
+	if c, ok := e.(*ast.CallExpr); ok {
+		return shortName(c.Fun)
+	}
+	return ""
 }

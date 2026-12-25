@@ -10,6 +10,8 @@ import (
 // Translate common identifier components. Preserve unknown words, so an
 // unfamiliar domain or a new framework never needs a package-specific rule.
 var terms = map[string]string{
+	"latest": "最新批次", "page": "页码", "batch": "批量", "insert": "插入", "inserted": "已写入", "company": "企业", "log": "记录", "statistics": "统计", "one": "单条记录", "refresh": "强制刷新", "duration": "时长", "sec": "秒", "from": "来自", "mark": "标记", "hit": "命中", "market": "市场", "conditions": "条件", "decimal": "小数", "benchmark": "基准", "all": "全部", "call": "调用", "dimensions": "筛选维度",
+
 	"common": "通用", "dir": "目录", "parsed": "解析结果", "nums": "编号集合", "stringify": "转换为文本", "field": "字段", "attach": "附加", "body": "正文", "struct": "检查结构", "formatting": "格式化", "sprint": "拼接文本", "sprintf": "生成文本", "slice": "切片", "sorts": "排序",
 	"is":         "是否",
 	"has":        "有",
@@ -217,6 +219,23 @@ var terms = map[string]string{
 }
 
 func words(name string) string {
+	switch strings.ToLower(name) {
+	case "pagesize":
+		return "每页条数"
+	case "errnotfound":
+		return "未找到记录"
+	case "dbstrictmode", "isdbstrictmode":
+		return "数据库严格模式"
+	case "markcachehit":
+		return "标记缓存命中"
+	case "marshal":
+		return "序列化数据"
+	case "unmarshal":
+		return "解析数据"
+	case "assert":
+		return "检查条件"
+	}
+
 	r := []rune(name)
 	var out strings.Builder
 	start := 0
@@ -271,6 +290,11 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		if v.Op == token.AND {
 			return b.phrase(v.X)
 		}
+		if v.Op == token.NOT && ident(v.X) != "" {
+			if name := b.phrase(v.X); !strings.HasPrefix(name, "是否") {
+				return "不" + name
+			}
+		}
 		if v.Op == token.NOT {
 			if name := b.phrase(v.X); strings.HasPrefix(name, "是否") {
 				return "是否非" + strings.TrimPrefix(name, "是否")
@@ -279,6 +303,17 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		}
 	case *ast.BinaryExpr:
 		x, y := b.phrase(v.X), b.phrase(v.Y)
+		if sel, ok := v.Y.(*ast.SelectorExpr); ok && sel.Sel.Name == "Nil" && strings.Contains(b.f.imports[ident(sel.X)], "redis") {
+			if v.Op == token.EQL {
+				return "Redis 缓存是否未命中"
+			}
+			if v.Op == token.NEQ {
+				return "是否为缓存未命中以外的错误"
+			}
+		}
+		if shortName(v.Y) == "ErrNoRows" {
+			y = "未查到记录"
+		}
 		if ident(v.Y) == "nil" && (v.Op == token.NEQ || v.Op == token.EQL) && strings.HasSuffix(strings.ToLower(ident(v.X)), "err") {
 			if v.Op == token.NEQ {
 				return "上一步是否出错"
@@ -315,6 +350,9 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 	case *ast.TypeAssertExpr:
 		return b.phrase(v.X) + "符合指定类型"
 	case *ast.CompositeLit:
+		if len(v.Elts) == 0 && strings.HasSuffix(shortName(v.Type), "Resp") {
+			return "空响应"
+		}
 		var fields []string
 		for _, el := range v.Elts {
 			if kv, ok := el.(*ast.KeyValueExpr); ok {
@@ -336,6 +374,11 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 				if key+"等于是" == val {
 					val = key
 				}
+				if key == "总额" && strings.Contains(val, "数量") && b.graph != nil {
+					if _, count := listContract(b.graph.API); count {
+						key = "总记录数"
+					}
+				}
 				if key == val {
 					fields = append(fields, key)
 				} else {
@@ -349,6 +392,27 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		return words(shortName(v.Type))
 	case *ast.CallExpr:
 		name := shortName(v.Fun)
+		if name == "Errorf" && len(v.Args) > 0 && lit(v.Args[0]) != "" {
+			return b.phrase(v.Args[0])
+		}
+		if name == "Is" && len(v.Args) == 2 {
+			if x, ok := v.Fun.(*ast.SelectorExpr); ok && b.f.imports[ident(x.X)] == "errors" {
+				if shortName(v.Args[1]) == "ErrNotFound" {
+					return "是否未查到记录"
+				}
+				return "错误是否为 " + shortName(v.Args[1])
+			}
+		}
+		if name == "Unix" && len(v.Args) == 0 {
+			if x, ok := v.Fun.(*ast.SelectorExpr); ok && shortNameFromCall(x.X) == "Now" {
+				return "当前时间戳"
+			}
+		}
+		if name == "Unix" && len(v.Args) == 0 {
+			if x, ok := v.Fun.(*ast.SelectorExpr); ok {
+				return "将" + b.phrase(x.X) + "转换为秒级时间戳"
+			}
+		}
 		// Recognize pagination by the arguments at this call site, independent
 		// of the model package, receiver name or concrete request type.
 		if strings.HasSuffix(name, "List") || name == "Find" || name == "Query" {

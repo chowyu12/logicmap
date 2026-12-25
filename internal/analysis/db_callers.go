@@ -136,12 +136,42 @@ func (s sqlScope) value(e ast.Expr, depth int) string {
 }
 
 func (t DatabaseTarget) scanSQL(m *method, d *dbBindings, emit func(DatabaseAccess, token.Pos)) bool {
+	model := false
+	scanStatements(m, d, nil, func(c *ast.CallExpr, query string) {
+		if !strings.Contains(strings.ToLower(strings.ReplaceAll(query, "`", "")), strings.ToLower(t.Table)) {
+			return
+		}
+		stmt, err := sql.Parse(query)
+		if err != nil {
+			return
+		}
+		sql.Walk(func(n sql.SQLNode) (bool, error) {
+			if st, ok := n.(sql.Statement); ok {
+				a := t.statement(st)
+				if t.accepts(a) {
+					a.Site = m.src.loc(c, "执行 SQL")
+					emit(a, c.Lparen)
+				}
+			}
+			return true, nil
+		}, stmt)
+	}, func(name string) {
+		if t.table(strings.Trim(name, "`\"")) {
+			model = true
+		}
+	})
+	return model
+}
+
+func scanStatements(m *method, d *dbBindings, params map[string]string, emit func(*ast.CallExpr, string), binding func(string)) {
 	s := sqlScope{dbBindings: d, u: m.src.unit, locals: map[string]string{}}
 	if r := m.decl.Recv; r != nil && len(r.List[0].Names) > 0 {
 		s.recv = r.List[0].Names[0].Name
 		s.fieldsByName = d.fields[ident(r.List[0].Type)]
 	}
-	model := false
+	for k, v := range params {
+		s.locals[k] = v
+	}
 	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.AssignStmt:
@@ -159,8 +189,8 @@ func (t DatabaseTarget) scanSQL(m *method, d *dbBindings, emit func(DatabaseAcce
 					}
 					s.locals[name] = val
 				} else if _, ok := l.(*ast.SelectorExpr); ok {
-					if v, ok := x.Rhs[i].(*ast.SelectorExpr); ok && t.table(strings.Trim(s.value(v, 0), "`\"")) {
-						model = true
+					if v, ok := x.Rhs[i].(*ast.SelectorExpr); ok && binding != nil {
+						binding(s.value(v, 0))
 					}
 				}
 			}
@@ -177,7 +207,7 @@ func (t DatabaseTarget) scanSQL(m *method, d *dbBindings, emit func(DatabaseAcce
 			switch shortName(x.Fun) {
 			case "Get", "Select", "GetContext", "SelectContext":
 				args = args[:min(len(args), 3)]
-			case "Query", "QueryContext", "QueryRow", "QueryRowContext", "Exec", "ExecContext", "NamedExec", "NamedExecContext", "PrepareContext":
+			case "Query", "QueryContext", "QueryRow", "QueryRowContext", "Exec", "ExecContext", "NamedExec", "NamedExecContext", "PrepareContext", "PrepareBatch":
 				args = args[:min(len(args), 2)]
 			case "Raw", "Prepare":
 				args = args[:min(len(args), 1)]
@@ -189,29 +219,12 @@ func (t DatabaseTarget) scanSQL(m *method, d *dbBindings, emit func(DatabaseAcce
 				if query == "" {
 					continue
 				}
-				if !strings.Contains(strings.ToLower(strings.ReplaceAll(query, "`", "")), strings.ToLower(t.Table)) {
-					break
-				}
-				stmt, err := sql.Parse(query)
-				if err != nil {
-					break
-				}
-				sql.Walk(func(n sql.SQLNode) (bool, error) {
-					if st, ok := n.(sql.Statement); ok {
-						a := t.statement(st)
-						if t.accepts(a) {
-							a.Site = m.src.loc(x, "执行 SQL")
-							emit(a, x.Lparen)
-						}
-					}
-					return true, nil
-				}, stmt)
+				emit(x, query)
 				break
 			}
 		}
 		return true
 	})
-	return model
 }
 
 func (t DatabaseTarget) modelAccess(q *DatabaseQuery) DatabaseAccess {

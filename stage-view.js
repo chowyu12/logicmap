@@ -22,6 +22,11 @@ export function stageView(g, open = 0) {
       owner[id] = s;
     }
   }
+  // Multiple core exits can share one contracted continuation, including
+  // after a guard has been grouped with a return or storage operation.
+  const plain = new Set(
+    (stage.Edges || []).filter((e) => !e.Label).map((e) => e.From + ":" + e.To),
+  );
   const seen = new Set();
   for (const e of core.Edges || []) {
     const from = owner[e.From],
@@ -30,7 +35,12 @@ export function stageView(g, open = 0) {
     const link = {
       From: map[e.From],
       To: map[e.To],
-      Label: from.Kind === "批量处理" && from.ID !== open ? "" : e.Label,
+      Label:
+        (plain.has(from.ID + ":" + to.ID) ||
+          ["批量处理", "条件处理"].includes(from.Kind)) &&
+        from.ID !== open
+          ? ""
+          : e.Label,
     };
     const key = JSON.stringify(link);
     if (!seen.has(key)) edges.push(link);

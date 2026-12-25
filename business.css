@@ -250,3 +250,87 @@
   border-bottom: 1px solid #edf2f7;
   line-height: 1.5;
 }
+.workflowLane {
+  position: absolute;
+  inset-block: 0;
+  background: #edf4ff99;
+  border-inline: 1px solid #d8e3f5;
+  pointer-events: none;
+  text-align: center;
+  color: #36578a;
+}
+.workflowLane.logic {
+  background: #f5f2ff99;
+  color: #6346a9;
+}
+.workflowLane.resource {
+  background: #e6f8f299;
+  color: #116950;
+}
+.workflowLane strong {
+  display: block;
+  padding: 11px;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  background: #ffffffb0;
+  border-bottom: 1px solid var(--line);
+}
+#trace .swim .bizNode.bizStage {
+  width: 248px;
+  border-radius: 11px;
+  padding: 10px 13px;
+  background: linear-gradient(105deg, var(--wash), #fff 130%);
+  border-left: 4px solid var(--ink);
+}
+.swim .bizNode .flowBadge {
+  font-size: 11px;
+  padding: 0;
+  border: 0;
+  margin: 4px 0 0;
+  color: var(--ink);
+}
+.resourceStrip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #506482;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+#trace .resourceStrip button {
+  background: #eff7f7;
+  color: #186858;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 5px 9px;
+}
+#trace .resourceStrip button.active {
+  background: #146758;
+  color: white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bizWires .lit polyline {
+    stroke-dasharray: 8 5;
+    animation: signalFlow 0.85s linear infinite;
+  }
+  @keyframes signalFlow {
+    to {
+      stroke-dashoffset: -26;
+    }
+  }
+}
+#evidence pre mark {
+  background: #ffe9a5;
+  color: #142d55;
+  border-radius: 2px;
+}
+.swim .bizWires {
+  z-index: 1;
+}
+.swim .bizNode {
+  z-index: 2;
+}

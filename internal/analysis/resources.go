@@ -1,0 +1,282 @@
+package analysis
+
+import (
+	"go/ast"
+	"regexp"
+	"strings"
+
+	sql "github.com/xwb1989/sqlparser"
+)
+
+// Resource is a source-backed client boundary. Key is an expression if its
+// value depends on input. Never evaluate code or include a write payload.
+type Resource struct {
+	System, Operation, Key, TTL string
+	Path                        []string
+	Site                        Location
+}
+
+func (r Resource) summary() string {
+	action := map[string]string{"GET": "读取", "SET": "写入", "SETNX": "不存在时写入", "HGET": "读取哈希字段", "HSET": "写入哈希字段", "HGETALL": "读取哈希", "DEL": "删除", "EXISTS": "检查是否存在", "EXPIRE": "设置过期时间", "INCR": "递增", "MGET": "批量读取", "MSET": "批量写入", "ZADD": "写入有序集合", "LPUSH": "写入队列", "SADD": "写入集合", "GetObject": "下载对象", "PutObject": "上传对象", "DeleteObject": "删除对象"}[r.Operation]
+	if r.System == "对象存储" {
+		return action + " · " + strings.TrimPrefix(r.Key, "&")
+	}
+	if r.System == "HTTP" {
+		return "请求外部 HTTP 服务 · " + r.Operation
+	}
+	if action == "" {
+		action = r.Operation
+	}
+	text := action + " " + r.System + " " + r.Key
+	if r.TTL != "" {
+		text += "，过期参数 " + r.TTL
+	}
+	return strings.TrimSpace(text)
+}
+func (b *flowBuilder) resourceAt(i int, c *ast.CallExpr) *Resource {
+	m := b.methods[i]
+	sel, ok := c.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	name := sel.Sel.Name
+	receiver := strings.ToLower(shortName(sel.X))
+	origin := strings.ToLower(m.src.imports[ident(sel.X)])
+	// A client alias can be arbitrary. Resolve typed parameters and receiver
+	// fields even if the client package itself isn't in the workspace.
+	addType := func(f *source, t ast.Expr) {
+		if v, ok := bare(t).(*ast.SelectorExpr); ok {
+			origin += " " + strings.ToLower(f.imports[ident(v.X)])
+		}
+	}
+	if id := ident(sel.X); id != "" {
+		for _, p := range m.decl.Type.Params.List {
+			for _, n := range p.Names {
+				if n.Name == id {
+					addType(m.src, p.Type)
+				}
+			}
+		}
+	}
+	if field, ok := sel.X.(*ast.SelectorExpr); ok && m.decl.Recv != nil {
+		recv := m.decl.Recv.List[0]
+		if len(recv.Names) > 0 && ident(field.X) == recv.Names[0].Name {
+			if v, ok := m.src.fields[ident(recv.Type)][field.Sel.Name]; ok {
+				addType(v.file, v.expr)
+			}
+		}
+	}
+	for _, e := range b.calls[i][c.Lparen] {
+		origin += " " + strings.ToLower(b.methods[e.To].src.name)
+	}
+	r := &Resource{Operation: name, Site: m.src.loc(c, name)}
+	switch name {
+	case "GetObject", "PutObject", "DeleteObject":
+		evidence := strings.ToLower(m.src.name + " " + origin + " " + receiver)
+		if !strings.Contains(evidence, "oss") && !strings.Contains(evidence, "s3") && !strings.Contains(evidence, "storage") {
+			return nil
+		}
+		r.System = "对象存储"
+		for _, a := range c.Args {
+			if obj, ok := bare(a).(*ast.CompositeLit); ok {
+				for _, x := range obj.Elts {
+					if kv, ok := x.(*ast.KeyValueExpr); ok && ident(kv.Key) == "Key" {
+						r.Key = m.src.text(kv.Value)
+					}
+				}
+			}
+		}
+		return r
+	case "Get", "Post", "PostForm":
+		if strings.TrimSpace(origin) == "net/http" || strings.Contains(origin, "/httprequest") {
+			r.System = "HTTP"
+			r.Operation = strings.ToUpper(name)
+			return r
+		}
+	}
+	if !strings.Contains(receiver, "redis") && !strings.Contains(origin, "redis") {
+		return nil
+	}
+	switch strings.ToUpper(name) {
+	case "GET", "SET", "SETNX", "HGET", "HSET", "HGETALL", "DEL", "EXISTS", "EXPIRE", "INCR", "MGET", "MSET", "ZADD", "LPUSH", "SADD":
+	default:
+		return nil
+	}
+	k := 0
+	if len(c.Args) > 1 {
+		arg := strings.ToLower(shortName(c.Args[0]))
+		ctx := false
+		for _, p := range m.decl.Type.Params.List {
+			if shortName(p.Type) == "Context" {
+				for _, n := range p.Names {
+					if n.Name == ident(c.Args[0]) {
+						ctx = true
+					}
+				}
+			}
+		}
+		if ctx || arg == "ctx" || arg == "context" || arg == "background" || arg == "todo" {
+			k++
+		}
+	}
+	if k >= len(c.Args) {
+		return nil
+	}
+	r.System = "Redis"
+	r.Operation = strings.ToUpper(name)
+	key := c.Args[k]
+	r.Key = sqlArgument(m, key)
+	if r.Key == "" {
+		r.Key = m.src.text(key)
+	}
+	if (r.Operation == "SET" || r.Operation == "SETNX") && len(c.Args) > k+2 || r.Operation == "EXPIRE" && len(c.Args) > k+1 {
+		ttl := c.Args[len(c.Args)-1]
+		r.TTL = m.src.text(ttl)
+		if v := m.src.globals[ident(ttl)]; v.expr != nil {
+			if _, ok := v.expr.(*ast.BinaryExpr); ok {
+				r.TTL = v.file.text(v.expr)
+			}
+		}
+	}
+	return r
+}
+
+var batchSQL = regexp.MustCompile("(?i)^insert\\s+into\\s+([`a-z0-9_.]+)\\s*$")
+
+func queryFromSQL(s string, batch bool) *DatabaseQuery {
+	if q := literalQuery(s); q != nil {
+		return q
+	}
+	if batch {
+		if v := batchSQL.FindStringSubmatch(s); v != nil {
+			return &DatabaseQuery{Operation: "批量写入", Tables: []string{strings.ReplaceAll(v[1], "`", "")}}
+		}
+	}
+	st, err := sql.Parse(s)
+	if err != nil {
+		return nil
+	}
+	q := &DatabaseQuery{}
+	var table sql.TableName
+	switch v := st.(type) {
+	case *sql.Insert:
+		table = v.Table
+		q.Operation = "写入"
+		for _, col := range v.Columns {
+			q.Writes = append(q.Writes, col.String())
+		}
+	case *sql.Update:
+		q.Operation = "更新"
+		for _, x := range v.Exprs {
+			q.Writes = append(q.Writes, x.Name.Name.String())
+		}
+		if v.Where != nil {
+			q.Filters = []string{sql.String(v.Where.Expr)}
+		}
+	case *sql.Delete:
+		q.Operation = "删除"
+		if v.Where != nil {
+			q.Filters = []string{sql.String(v.Where.Expr)}
+		}
+	default:
+		return nil
+	}
+	if table.IsEmpty() {
+		sql.Walk(func(n sql.SQLNode) (bool, error) {
+			if a, ok := n.(*sql.AliasedTableExpr); ok && table.IsEmpty() {
+				table, _ = a.Expr.(sql.TableName)
+			}
+			return table.IsEmpty(), nil
+		}, st)
+	}
+	if table.IsEmpty() {
+		return nil
+	}
+	q.Tables = []string{strings.ReplaceAll(sql.String(table), "`", "")}
+	return q
+}
+
+func (b *flowBuilder) discoverResources(mark func(int)) {
+	b.resources = map[dbSite]*Resource{}
+	cache := map[*unit]*dbBindings{}
+	for i, m := range b.methods {
+		if strings.HasSuffix(m.src.path, ".pb.go") {
+			continue
+		}
+		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if r := b.resourceAt(i, c); r != nil {
+					b.resources[dbSite{i, c.Lparen}] = r
+					mark(i)
+				}
+			}
+			return true
+		})
+		body := m.src.text(m.decl.Body)
+		if !strings.Contains(body, "Query") && !strings.Contains(body, "Get") && !strings.Contains(body, "Select") && !strings.Contains(body, "Exec") && !strings.Contains(body, "Prepare") && !strings.Contains(body, "Raw") {
+			continue
+		}
+		u := m.src.unit
+		if cache[u] == nil {
+			cache[u] = bindings(u)
+		}
+		scan := func(params map[string]string, edge *CallEdge) {
+			scanStatements(m, cache[u], params, func(c *ast.CallExpr, s string) {
+				site := dbSite{i, c.Lparen}
+				if b.queries[site] != nil {
+					return
+				}
+				if edge != nil {
+					site = dbSite{edge.From, edge.pos}
+					if b.queries[site] != nil {
+						return
+					}
+				}
+				q := queryFromSQL(s, shortName(c.Fun) == "PrepareBatch")
+				if q == nil {
+					return
+				}
+				if strings.Contains(strings.ToLower(m.src.name), "clickhouse") {
+					q.Engine = "ClickHouse"
+				}
+				q.evidence(m, c, "执行 SQL")
+				q.response(b.graph.API)
+				b.queries[site] = q
+				mark(site.id)
+			}, nil)
+		}
+		scan(nil, nil)
+		// Bind parameterized SQL wrappers at the call site, never globally.
+		if !strings.Contains(body, "%s") && !strings.Contains(body, "PrepareBatch") {
+			continue
+		}
+		for _, e := range b.graph.Edges {
+			if e.To != i || len(b.calls[e.From][e.pos]) != 1 {
+				continue
+			}
+			caller := b.methods[e.From]
+			ast.Inspect(caller.decl.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok || c.Lparen != e.pos {
+					return true
+				}
+				args := map[string]string{}
+				k := 0
+				for _, p := range m.decl.Type.Params.List {
+					for _, name := range p.Names {
+						if k < len(c.Args) && ident(p.Type) == "string" {
+							if val := sqlArgument(caller, c.Args[k]); val != "" {
+								args[name.Name] = val
+							}
+						}
+						k++
+					}
+				}
+				if len(args) > 0 {
+					scan(args, &e)
+				}
+				return false
+			})
+		}
+	}
+}

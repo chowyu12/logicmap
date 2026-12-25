@@ -74,6 +74,13 @@ export async function openTrace(entry) {
     }
   }
 }
+function resourceReport(r) {
+  return `<div class="dbReport"><strong>${esc(r.System)} · ${esc(r.Operation)}</strong>
+ ${r.Key ? `<p>键或路径　${esc(r.Key)}</p>` : ""}
+ ${r.TTL ? `<p>过期参数　${esc(r.TTL)}</p>` : ""}
+ <details><summary>查看访问路径</summary><ol>${r.Path.map((p) => `<li>${esc(p)}</li>`).join("")}</ol></details>
+ <small>${esc(r.Site.Path)} · L${r.Site.Line}</small></div>`;
+}
 function databaseReport(db) {
   const group = (title, values) =>
     values?.length
@@ -81,7 +88,9 @@ function databaseReport(db) {
       : "";
   return `<div class="dbReport">
    ${db.Tables.map((name, i) => `<button data-db-reverse="${i}">按表反查 API · ${esc(name)}</button>`).join("")}
-   ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
+   ${db.Operation ? `<strong>${esc([db.Engine, db.Operation].filter(Boolean).join(" "))}</strong>` : ""}
+ ${group("写入列", db.Writes)}
+ ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
    ${db.Order ? `<p><b>排序</b> ${esc(db.Order)}</p>` : ""}
    ${db.Pagination ? `<p><b>分页</b> ${esc(db.Pagination)}</p>` : ""}
    ${(db.Rules || []).map((r) => `<p>${esc(r)}</p>`).join("")}
@@ -124,7 +133,16 @@ function render(g) {
     draw();
   }
   function logicPanel(idx) {
-    const ids = overview ? [...g.Overview] : [idx];
+    const ids = overview
+      ? [
+          ...new Set([
+            ...g.Overview,
+            ...(g.Flow?.Nodes || [])
+              .filter((n) => n.Resource || n.Database)
+              .map((n) => n.Function),
+          ]),
+        ]
+      : [idx];
     if (!overview)
       for (const i of children[idx]) {
         const e = edges[i];
@@ -141,7 +159,7 @@ function render(g) {
         if (guard.Kind !== "如果" || guard.Depth !== 0 || s.Depth !== 1)
           return [];
         return [
-          `<button class="rule count" data-proof="${id}" data-line="${s.Line}" style="--level:0"><span>统计</span><div>当 ${esc(guard.Text)} 成立时，${esc(s.Text)}</div><code>L${s.Line}</code></button>`,
+          `<button class="rule count" data-proof="${id}" data-line="${s.Line}" data-end="${s.EndLine || s.Line}" style="--level:0"><span>统计</span><div>当 ${esc(guard.Text)} 成立时，${esc(s.Text)}</div><code>L${s.Line}</code></button>`,
         ];
       }),
     );
@@ -157,7 +175,7 @@ function render(g) {
           if (impl.Decisions && (overview || id !== idx)) {
             const title = n.Name.split(".").at(-1);
             return `<div class="ruleCard"><div class="ruleHead"><b>${esc(impl.Purpose || title)} · 判定顺序</b><small>按顺序判断，命中即返回 · ${esc(repo(n))}</small></div>
-      ${impl.Decisions.map((r, k) => `<button class="conditionRow" data-proof="${id}" data-line="${r.Line}"><span>${k + 1}</span><div>${esc(r.Kind)}</div><b>返回 ${esc(r.Text)}</b><code>L${r.Line}</code></button>`).join("")}</div>`;
+      ${impl.Decisions.map((r, k) => `<button class="conditionRow" data-proof="${id}" data-line="${r.Line}" data-end="${r.EndLine || r.Line}"><span>${k + 1}</span><div>${esc(r.Kind)}</div><b>返回 ${esc(r.Text)}</b><code>L${r.Line}</code></button>`).join("")}</div>`;
           }
           const steps = impl.Steps || [];
           const visible = steps.filter((s) => s.Kind !== "日志");
@@ -182,7 +200,7 @@ function render(g) {
                   ? "count"
                   : "";
             rows.push(
-              `<button data-proof="${id}" data-line="${s.Line}" class="rule ${kind}" style="--level:${s.Depth}"><span>${esc(s.Kind)}</span><div>${esc(s.Text)}${answer ? `<b>返回 ${esc(answer)}</b>` : ""}</div><code>L${s.Line}</code></button>`,
+              `<button data-proof="${id}" data-line="${s.Line}" data-end="${answer ? next.EndLine || next.Line : s.EndLine || s.Line}" class="rule ${kind}" style="--level:${s.Depth}"><span>${esc(s.Kind)}</span><div>${esc(s.Text)}${answer ? `<b>返回 ${esc(answer)}</b>` : ""}</div><code>L${s.Line}</code></button>`,
             );
           }
           return `<div class="ruleCard"><div class="ruleHead"><b>${esc(impl.Purpose || n.Name)}</b><small>${esc(repo(n))} · ${esc(n.Path.split("/").at(-1))} · L${n.Line}</small></div>
@@ -321,7 +339,8 @@ function render(g) {
             panel.insertAdjacentHTML(
               "afterbegin",
               `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
-         ${item.Database ? databaseReport(item.Database) : item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
+         ${item.Resource ? resourceReport(item.Resource) : item.Database ? databaseReport(item.Database) : ""}
+ ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
          ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
          <small>${links.length ? "接下来" : "当前路径结束"}</small>
          ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
@@ -347,7 +366,14 @@ function render(g) {
             panel.querySelector("[data-source]").textContent = "查看对应源码";
             const src = panel.querySelector("[data-source]"),
               load = src.onclick;
-            src.onclick = () => highlight(item.Line, load);
+            const spans = (
+              item.Steps
+                ? item.Steps.map((id) => g.CoreFlow.Nodes[id - 1])
+                : [item]
+            )
+              .filter((n) => n.Function === item.Function)
+              .map((n) => [n.Line, n.EndLine || n.Line]);
+            src.onclick = () => highlight(item.Line, load, spans);
           },
         );
         init();
@@ -430,14 +456,16 @@ function render(g) {
       }
     };
   }
-  function highlight(line, load) {
+  function highlight(line, load, spans = [[+line, +line]]) {
     const pre = q("#evidence pre");
     Promise.resolve(load()).then(() => {
       if (!pre.isConnected) return;
       const lines = pre.textContent.split("\n");
       pre.innerHTML = lines
         .map((s) =>
-          s.startsWith(line + "  ") ? "<mark>" + esc(s) + "</mark>" : esc(s),
+          spans.some(([a, b]) => parseInt(s, 10) >= a && parseInt(s, 10) <= b)
+            ? "<mark>" + esc(s) + "</mark>"
+            : esc(s),
         )
         .join("\n");
       const mark = pre.querySelector("mark");
@@ -462,7 +490,9 @@ function render(g) {
 
       goto(parents.get(+d.proof), true);
       q("#steps").scrollTop = pos;
-      highlight(d.line, q("[data-source]").onclick);
+      highlight(d.line, q("[data-source]").onclick, [
+        [+d.line, +(d.end || d.line)],
+      ]);
       return;
     }
     if (d.view) {
