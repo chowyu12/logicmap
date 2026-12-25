@@ -1,14 +1,16 @@
 # LogicMap
 
-LogicMap 在本地索引多个目录和 Git 仓库，按 Go 模块和导入路径展示仓库依赖，并把 Go 函数画成可交互的流程图。选中一个判断条件，就能看到两条分支分别通向哪里、哪些路径会提前返回，以及每个节点对应的源码行。
+LogicMap 从 Go 入口函数出发，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。可以在桌面端逐层查看调用点和源码，也可以用 CLI 导出调用图。
 
-| 使用方式 | 适用场景 | 入口 |
+[快速开始](#快速开始) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
+
+| 想回答的问题 | CLI 命令 | 桌面端入口 |
 | --- | --- | --- |
-| CLI | 列出函数、检查分支、导出 JSON 报告 | [命令行](#命令行) |
-| Tauri 2 桌面应用 | 直接打开本地 Go 项目，搜索函数并对照源码 | [桌面应用](#桌面应用) |
-| 离线 HTML | 在浏览器中查看已有报告或体验订单演示 | [浏览器预览](#浏览器预览) |
+| 哪些仓库引用了这个包？ | `workspace` | 仓库依赖 → 展开导入路径 |
+| 这个请求最终由哪个服务处理？ | `trace -func 入口名 -rpc '*'` | 函数图 → 追踪调用链 → gRPC |
+| 这个条件成立后会走哪条分支？ | `analyze -func 函数名` | 函数图 → 节点详情 |
 
-三个入口使用同一种分析报告。分析在本机完成，无需模型密钥，不编译、运行或上传所选项目，也不下载所选项目的依赖。
+所有分析均在本机完成，无需模型密钥，不编译、运行或上传所选项目，也不下载所选项目的依赖。离线 HTML 支持导入工作区索引和函数分析报告。交互式调用链追踪需要桌面应用。
 
 ## 快速开始
 
@@ -18,10 +20,12 @@ LogicMap 在本地索引多个目录和 Git 仓库，按 Go 模块和导入路�
 git clone https://github.com/chowyu12/logicmap.git
 cd logicmap
 go build -trimpath -o bin/logicmap .
+./bin/logicmap workspace .
+./bin/logicmap trace -func ScanMany -depth 3 .
 ./bin/logicmap analyze sample
 ```
 
-示例目录包含四个函数。
+前两条分析命令索引 LogicMap 自身，并从 `ScanMany` 开始追踪三层调用。最后一条列出订单示例中的四个函数。
 
 ```text
 order.go:23  CreateOrder  (11 节点)
@@ -73,21 +77,62 @@ flowchart TD
 
 ## 从入口追踪跨仓库调用
 
-把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端搜索入口函数，打开函数图后点击「追踪调用链」。左侧可切换 gRPC 和全部调用，中间查看从入口到所选目标的一条最短静态路径，右侧核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
+以下路径来自 [跨仓库测试用例](internal/analysis/trace_test.go)。入口通过接口调用客户端封装，服务端注册的 `Executor` 接收请求，再调用 `persist`。同一工作区里还有同名的 `Other.Read`，它不会被当成 `Catalog.Read` 的实现。
 
-CLI 也能追踪调用。第一条命令可在本仓库运行，其余以一个包含网关、契约和两个服务的工作区为例，函数名和目录请替换为实际值。
+```mermaid
+flowchart LR
+    subgraph caller["调用方仓库"]
+        A["Entry"] --> B["handler.run"]
+        B -.->|接口候选| C["wrapper.Read"]
+    end
+    subgraph contract["契约仓库"]
+        D["CatalogClient.Read"]
+        E["demo.Catalog 的服务描述"]
+    end
+    subgraph server["服务端仓库"]
+        F["RegisterCatalogServer"]
+        G["Executor.Read"] --> H["persist"]
+    end
+    C --> D
+    D -->|gRPC| G
+    E -.-> D
+    F -.-> G
+```
+
+在本仓库运行以下测试即可验证多根目录去重、服务匹配、流式方法、缺失注册和多个候选实现。测试会在临时目录创建独立的 Go 模块，无需启动 gRPC 服务。
 
 ```sh
-./bin/logicmap trace -func ScanMany -depth 3 .
+go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace' -v
+```
+
+### 在自己的项目中追踪
+
+把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端搜索入口函数，打开函数图后点击「追踪调用链」。左侧可切换 gRPC 和全部调用，中间查看从入口到所选目标的一条最短静态路径，右侧核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
+
+假设网关、生成代码和服务端分别位于三个目录。先用 `workspace` 确认扫描范围，再用相同的目录集合追踪入口。请将下面的目录和函数名替换为项目中的实际值。
+
+```sh
+./bin/logicmap workspace ./gateway ./contracts ./services
 ./bin/logicmap trace -func SubmitOrder -rpc '*' ./gateway ./contracts ./services
 ./bin/logicmap trace -func SubmitOrder -rpc Inventory.Reserve ./gateway ./contracts ./services
-./bin/logicmap trace -func SubmitOrder -file api/orders.go -root 0 -line 24 -json ./gateway ./services > calls.json
+./bin/logicmap trace -func SubmitOrder -file api/orders.go -line 24 -json ./gateway ./contracts ./services > calls.json
 ```
 
 - 入口重名时，使用 `-file`（相对所选根的路径）、`-root`（按 `workspace` 的顺序从 0 编号）和 `-line`（声明行）缩小范围。可使用带接收者的方法名。
 - 默认输出节点、边与未解析项。文本选项 `-rpc` 按区分大小写的服务或方法名片段筛选，展示到每条匹配 RPC 注册边的路径。多个前缀时只显示其中一条最短前缀，可用完整图核对其他候选。
 - `-json` 输出完整图，入口为 `Nodes[0]`。边的 `Line` 是调用点，目标节点的 `Line` 是声明位置。gRPC 边包含 `RPC`、`Descriptor`、`Registration`，能定位生成客户端时还有 `Client`。路径和符号名可能敏感。
 - 默认深度 16，`-depth` 范围 1–64。最多展开 500 个函数，递归和重复调用共用节点。达到边界时检查 `Truncated`。每次追踪重新读取所选目录，入口发生变化后请先刷新索引。
+
+### 如何核对结果
+
+| 看到的结果 | 下一步 |
+| --- | --- |
+| 工作区有导入关系，但没有 gRPC 连线 | 去掉 `-rpc` 查看未解析项。确认扫描范围包含 `go.mod`、生成的 Go 客户端、服务描述及注册代码。只有 `.proto` 文件时无法定位 Go 实现。 |
+| 同一 RPC 出现多个注册位置 | 对照注册文件、入口和部署配置核实。开发环境与生产环境的注册点可能同时出现在图中。 |
+| 路径停在接口或动态绑定处 | 查看 `Gaps` 中的调用行和原因。补齐缺失的实现仓库后刷新工作区，再次追踪。 |
+| 调用图显示已截断 | 深度不足时增大 `-depth`。若已达到节点上限，改用靠近目标的下游方法作为入口。 |
+
+`-rpc` 用于筛选文本路径，不能和 `-json` 同时使用。`calls.json` 供脚本处理，离线 HTML 当前不支持导入该格式。
 
 ### 匹配依据与边界
 
@@ -175,6 +220,8 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 | [internal/analysis](internal/analysis) | 目录扫描、Go AST 解析和函数内流程图生成 |
 | [src-tauri](src-tauri) / [sidecar.js](sidecar.js) | 原生目录选择、内置 CLI 的构建和调用 |
 | [workspace.js](workspace.js) | 多目录工作区、模块筛选、函数搜索和仓库依赖 |
+| [trace.go](trace.go) / [trace.js](trace.js) | CLI 路径筛选、桌面端调用链与源码证据 |
+| [trace.go 分析器](internal/analysis/trace.go) / [grpc.go](internal/analysis/grpc.go) | 解析 Go 调用目标、服务描述和注册实现 |
 | [project.js](project.js) | 报告读取、函数搜索、图形布局和源码联动 |
 | [internal/demo](internal/demo) / [app.js](app.js) | 订单演示和示例快照对比 |
 
