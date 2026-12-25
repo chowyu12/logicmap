@@ -74,6 +74,27 @@ export async function openTrace(entry) {
     }
   }
 }
+function databaseReport(db) {
+  const group = (title, values) =>
+    values?.length
+      ? `<details><summary>${title} · ${values.length}</summary><ul>${values.map((v) => `<li>${esc(v)}</li>`).join("")}</ul></details>`
+      : "";
+  return `<div class="dbReport">
+   <strong>${esc(db.Tables.join("、"))}</strong>
+   ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
+   ${db.Order ? `<p><b>排序</b> ${esc(db.Order)}</p>` : ""}
+   ${db.Pagination ? `<p><b>分页</b> ${esc(db.Pagination)}</p>` : ""}
+   ${(db.Rules || []).map((r) => `<p>${esc(r)}</p>`).join("")}
+   ${group("筛选条件", db.Filters)}
+   ${group("数据库读取列", db.Columns)}
+   ${group("接口返回字段", db.Returns)}
+   ${group("调用路径", db.Path)}
+   ${group(
+     "源码依据",
+     db.Evidence?.map((v) => v.Name + " · " + v.Path + ":" + v.Line),
+   )}
+   </div>`;
+}
 function render(g) {
   const nodes = g.Nodes,
     edges = g.Edges || [],
@@ -300,7 +321,7 @@ function render(g) {
             panel.insertAdjacentHTML(
               "afterbegin",
               `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
-         ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
+         ${item.Database ? databaseReport(item.Database) : item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
          ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
          <small>${links.length ? "接下来" : "当前路径结束"}</small>
          ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,

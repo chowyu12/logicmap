@@ -10,6 +10,7 @@ const esc = (s) =>
 const hue = (k) =>
   ({
     接收请求: "blue",
+    数据库查询: "green",
     查询数据: "purple",
     批量处理: "blue",
     返回结果: "green",
@@ -45,9 +46,15 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const jumps = flow.StageCount
     ? Nodes
     : Nodes.filter((n) =>
-        ["入口", "业务处理", "gRPC", "判定规则", "统计", "结束"].includes(
-          n.Kind,
-        ),
+        [
+          "入口",
+          "数据库查询",
+          "业务处理",
+          "gRPC",
+          "判定规则",
+          "统计",
+          "结束",
+        ].includes(n.Kind),
       );
   host.innerHTML = `<div class="flowTools">
  <div class="flowModes">${[
@@ -83,7 +90,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
     .setDefaultEdgeLabel(() => ({}));
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)
@@ -168,7 +175,10 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
     if (b.hasAttribute("data-collapse"))
       return switchFlow(Nodes.find((n) => n.StageID === flow.Open).ID, "stage");
     if (b.dataset.node) {
-      if (Nodes[+b.dataset.node - 1].Steps)
+      if (
+        Nodes[+b.dataset.node - 1].Steps &&
+        !Nodes[+b.dataset.node - 1].Database
+      )
         return switchFlow(+b.dataset.node, "expand");
       focus(+b.dataset.node, scale < 0.62, true, true);
       return;

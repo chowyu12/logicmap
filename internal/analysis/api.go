@@ -12,6 +12,7 @@ import (
 
 // API keeps the contract, registration and executable entry separate.
 type API struct {
+	items                           map[string][]APIField
 	Repo                            int
 	Method, Path, Handler           string
 	Group, Description              string
@@ -20,7 +21,10 @@ type API struct {
 	Registration, Definition, Entry *Location
 	Issue                           string `json:",omitempty"`
 }
-type APIField struct{ Name, Type, Comment string }
+type APIField struct {
+	Name, Type, Comment string
+	Default             string `json:"-"`
+}
 type apiKey struct {
 	repo                         int
 	module, method, url, handler string
@@ -77,6 +81,14 @@ func (idx *apiIndex) finish(w *Workspace) {
 		}
 		a.RequestFields = fields(a.Request)
 		a.ResponseFields = fields(a.Response)
+		for _, v := range a.ResponseFields {
+			if strings.HasPrefix(v.Type, "[]") {
+				if a.items == nil {
+					a.items = map[string][]APIField{}
+				}
+				a.items[v.Name] = fields(v.Type)
+			}
+		}
 		if a.Group == "" {
 			a.Group = strings.Split(strings.TrimLeft(a.Path, "/"), "/")[0]
 		}

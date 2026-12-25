@@ -16,9 +16,10 @@ type BusinessFlow struct {
 	Partial bool
 }
 type FlowNode struct {
-	Steps              []int      `json:",omitempty"`
-	SourceID           int        `json:",omitempty"`
-	Details            []FlowNode `json:",omitempty"`
+	Database           *DatabaseQuery `json:",omitempty"`
+	Steps              []int          `json:",omitempty"`
+	SourceID           int            `json:",omitempty"`
+	Details            []FlowNode     `json:",omitempty"`
 	resume             int
 	ID, Function, Line int
 	Kind, Text         string
@@ -29,6 +30,8 @@ type FlowLink struct {
 	Label    string
 }
 type flowBuilder struct {
+	stack   []int
+	queries map[dbSite]*DatabaseQuery
 	BusinessFlow
 	graph          *CallGraph
 	methods        []*method
@@ -81,6 +84,7 @@ func buildFlow(g *CallGraph, methods []*method) *BusinessFlow {
 			mark(e.To)
 		}
 	}
+	b.discoverQueries(mark)
 	// Preserve the ordinary Go calls between an HTTP handler and each RPC.
 	for i := 0; i < len(queue); i++ {
 		for _, p := range incoming[queue[i]] {
@@ -157,6 +161,8 @@ func (b *flowBuilder) compact() {
 
 func (b *flowBuilder) function(id, ret int) int {
 	m := b.methods[id]
+	b.stack = append(b.stack, id)
+	defer func() { b.stack = b.stack[:len(b.stack)-1] }()
 	b.active[id] = true
 	defer func() { b.active[id] = false }()
 	a := &flowFrame{flowBuilder: b, id: id, ret: ret, logicReader: logicReader{f: m.src, comments: map[int]string{}}, names: map[string]string{}}
@@ -479,6 +485,34 @@ func (b *flowFrame) callsIn(n ast.Node, next int) int {
 	return next
 }
 func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
+	if q := b.queries[dbSite{b.id, c.Lparen}]; q != nil {
+		id := b.node(c, "数据库查询", q.summary(), next)
+		copyQuery := *q
+		path := []string{}
+		if b.graph.API != nil {
+			path = append(path, b.graph.API.Method+" "+b.graph.API.Path)
+		}
+		for i, fn := range b.stack {
+			if i > 0 {
+				for _, e := range b.graph.Edges {
+					if e.From == b.stack[i-1] && e.To == fn && e.RPC != "" {
+						path = append(path, "gRPC · "+e.RPC)
+						break
+					}
+				}
+			}
+			path = append(path, b.graph.Nodes[fn].Name)
+		}
+		copyQuery.Path = path
+		b.Nodes[id-1].Database = &copyQuery
+		for _, edge := range b.calls[b.id][c.Lparen] {
+			copyQuery.Path = append(copyQuery.Path, b.graph.Nodes[edge.To].Name)
+			if edge.Candidate {
+				b.Nodes[id-1].Candidate = true
+			}
+		}
+		return id
+	}
 	var starts []int
 	for _, e := range b.calls[b.id][c.Lparen] {
 		if !b.expand[e.To] || b.active[e.To] || len(b.Nodes) >= 1200 {
@@ -497,7 +531,9 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		entry := b.function(e.To, next)
 		start := b.node(c, kind, title, entry)
 		b.Nodes[start-1].Candidate = e.Candidate
-		if kind == "业务处理" && validationCall(shortName(c.Fun)) && !slices.ContainsFunc(b.Nodes[before:start-1], func(n FlowNode) bool { return n.Kind == "gRPC" || n.Kind == "候选" || n.Kind == "待核实" }) {
+		if kind == "业务处理" && validationCall(shortName(c.Fun)) && !slices.ContainsFunc(b.Nodes[before:start-1], func(n FlowNode) bool {
+			return n.Database != nil || n.Kind == "gRPC" || n.Kind == "候选" || n.Kind == "待核实"
+		}) {
 			b.Nodes[start-1].resume = next
 		}
 		starts = append(starts, start)

@@ -36,7 +36,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 					continue
 				}
 				v := f.Nodes[e.To-1]
-				if stage[e.To] != 0 || v.Kind == "gRPC" || v.Kind == "候选" || v.Kind == "返回" || v.Kind == "待核实" || len(out[e.To]) == 0 {
+				if v.Database != nil || stage[e.To] != 0 || v.Kind == "gRPC" || v.Kind == "候选" || v.Kind == "返回" || v.Kind == "待核实" || len(out[e.To]) == 0 {
 					return nil
 				}
 				ids = append(ids, e.To)
@@ -101,7 +101,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 				ids = append(ids, id)
 			}
 		}
-		node := FlowNode{ID: len(result.Nodes) + 1, Function: first.Function, Line: first.Line, SourceID: first.SourceID, Steps: ids}
+		node := FlowNode{Database: first.Database, ID: len(result.Nodes) + 1, Function: first.Function, Line: first.Line, SourceID: first.SourceID, Steps: ids}
 		var steps []FlowNode
 		for _, id := range ids {
 			stage[id] = node.ID
@@ -192,6 +192,8 @@ func stageCaption(api *API, steps []FlowNode) (string, string) {
 		return "gRPC", "调用下游服务执行“" + action + "”"
 	}
 	switch first.Kind {
+	case "数据库查询":
+		return first.Kind, first.Text
 	case "入口":
 		if api == nil {
 			return "入口", "开始执行" + first.Text

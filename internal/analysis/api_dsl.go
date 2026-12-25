@@ -33,18 +33,24 @@ func (idx *apiIndex) contract(root, repo int, rel, module string, b []byte) {
 				continue
 			}
 			name := fields[0]
+			var def string
 			if _, tag, ok := strings.Cut(code, "`"); ok {
 				tags := reflect.StructTag(strings.SplitN(tag, "`", 2)[0])
 				for _, key := range []string{"json", "form", "path", "header"} {
 					if v := strings.Split(tags.Get(key), ",")[0]; v != "" {
 						name = v
+						for _, opt := range strings.Split(tags.Get(key), ",")[1:] {
+							if value, ok := strings.CutPrefix(opt, "default="); ok {
+								def = value
+							}
+						}
 						break
 					}
 				}
 			}
 			if name != "-" {
 				key := contractType{repo, module, typ}
-				idx.schemas[key] = append(idx.schemas[key], APIField{name, fields[1], strings.TrimSpace(comment)})
+				idx.schemas[key] = append(idx.schemas[key], APIField{name, fields[1], strings.TrimSpace(comment), def})
 			}
 			continue
 		}

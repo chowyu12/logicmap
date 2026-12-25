@@ -211,3 +211,42 @@
   max-width: 400px;
   width: auto;
 }
+.dbReport {
+  margin: 12px 0;
+  background: white;
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: #25405a;
+}
+.dbReport strong {
+  color: #117456;
+  font: 600 14px var(--mono);
+}
+#trace .dbReport p {
+  margin: 7px 0;
+  line-height: 1.6;
+  color: #3f5672;
+}
+.dbReport details {
+  border-top: 1px solid #e0e9f3;
+  padding: 8px 0;
+}
+.dbReport summary {
+  cursor: pointer;
+  color: #2456bd;
+  font-weight: 600;
+}
+.dbReport ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  max-height: 38vh;
+  overflow: auto;
+}
+.dbReport li {
+  padding: 7px 2px;
+  border-bottom: 1px solid #edf2f7;
+  line-height: 1.5;
+}
