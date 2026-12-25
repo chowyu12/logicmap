@@ -1,6 +1,6 @@
 # LogicMap
 
-LogicMap 默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。可以在桌面端逐层查看调用点和源码，也可以用 CLI 导出调用图。
+LogicMap 默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。准备修改服务方法时，也可以从 gRPC 方法或 Go 函数反查受影响的 HTTP API，在桌面端展开调用路径，或用 CLI 导出结果。
 
 [快速开始](#快速开始) · [API 目录](#api-目录) · [反查 HTTP API](#反查-http-api) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
 
@@ -105,17 +105,52 @@ flowchart TD
 
 ## 反查 HTTP API
 
-在项目根目录运行第一条命令，可以从示例函数 `CreateOrder` 查到 `POST /orders`。后两条命令演示在自己的多个仓库中查询，替换方法名和目录即可。
+### 用订单示例验证反查
+
+在仓库根目录运行以下命令，查看哪些 HTTP 接口会调用 [CreateOrder](sample/order.go#L23)。
 
 ```sh
 ./bin/logicmap api callers -func CreateOrder .
-./bin/logicmap api callers -rpc inventory.Inventory.Reserve ./gateway ./contracts ./services
-./bin/logicmap api callers -func '(*Store).Reserve' -json ./gateway ./contracts ./services
+```
+
+输出中的一条路径如下。沿着箭头从 HTTP 入口读到目标函数，`[0]` 表示第一个根目录，`L18` 表示上一节点所在文件的调用行。点击 [orders.go 第 18 行](examples/http/orders.go#L18) 可以核对这次调用。
+
+```text
+POST /orders [repo 0]
+  (*API).Submit [0] examples/http/orders.go:17
+    ↓ L18 go
+  CreateOrder [0] sample/order.go:23
+```
+
+如果只需要接口清单，可用 `jq` 将 JSON 结果转成三列，依次为 HTTP 方法、路径、是否包含候选步骤。
+
+```sh
+./bin/logicmap api callers -func CreateOrder -json . |
+  jq -r '.Matches[] | [.Method, .Path, .Candidate] | @tsv'
+```
+
+### 按 gRPC 方法还是按实现函数查？
+
+以[反向依赖测试](internal/analysis/callers_test.go)为例，四个 HTTP 入口通过 `demo.Catalog.Read` 调用 `(*Executor).Read`，另一个入口 `GET /local` 直接调用该 Go 方法。
+
+| 准备修改的代码 | 查询参数 | 测试中命中的入口 |
+| --- | --- | --- |
+| gRPC 契约 | `-rpc demo.Catalog.Read` | 4 个经过该 RPC 的入口 |
+| 服务端实现 | `-func '(*Executor).Read'` | 5 个入口，包含 `GET /local` |
+| 实现内部的持久化函数 | `-func persist` | 同样 5 个入口 |
+
+运行 `go test -count=1 ./internal/analysis -run '^TestCallers$' -v` 可复现这组断言。测试会创建临时仓库。在自己的项目中，请将网关、生成客户端所在的契约仓库和服务实现一起加入工作区，并替换下列方法名和目录。
+
+```sh
+./bin/logicmap api callers -rpc demo.Catalog.Read ./gateway ./contracts ./services
+./bin/logicmap api callers -func '(*Executor).Read' -json ./gateway ./contracts ./services
 ```
 
 - 按 gRPC 方法查时，使用服务描述中的完整服务名加方法名，也支持工作区内唯一的 `Service.Method`。直接用 Go 调用同一个服务端函数不会算作该 RPC。缺少服务注册时，仍可查到已识别的客户端调用，路径末端会标明实现未解析。
 - 按函数查时，普通 Go 调用和经过 gRPC 的调用都会纳入。遇到重名，可用 `-root 0 -file internal/store/order.go -line 42` 限定根目录编号、相对路径和声明行。桌面端可直接在函数图点「反查 API」，自动携带位置。
 - 桌面端在工作区点「反查 API」输入查询目标，或在正向调用链选择服务端实现，按 gRPC 或函数反查。点击命中的 HTTP 接口展开调用点、候选步骤和源码位置。
+
+### 如何判断结果是否完整
 
 分析器一次遍历所有已解析 HTTP 入口可达的函数，再沿调用关系反向搜索。每个命中入口展示一条最短路径，优先选择不含候选步骤的路径。共用处理函数的多个路由会分别列出。反查不受正向追踪深度和节点数限制。
 
@@ -230,7 +265,7 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 
 选项写在路径之前。默认输出文件、行号、函数名和节点数。加上 `-func` 后，文本输出还包含入口、节点和连线。**从入口编号开始沿连线阅读**，节点编号不代表执行顺序。示例中的 `#4 → #5 是` 表示节点 4 的条件为真时跳到节点 5。
 
-### JSON 报告
+### `analyze` 的 JSON 报告
 
 **报告包含匹配文件的完整源码。** 即使使用 `-func`，同一文件中的其他代码也会出现在 `Source` 中。分享报告前请检查内容。
 
@@ -258,7 +293,8 @@ npm run app
 1. 启动后点击「选择一个或多个目录」。可选仓库共同的父目录，也可用「添加目录」合并其他位置。移除目录仅更新本次工作区，不删除文件。
 2. 在「API 目录」搜索 HTTP 路径，或切换到「函数」搜索函数、包名或路径，也可在左侧限定仓库，在「模块」中选择具体模块。点击「仓库依赖」查看导入关系和候选来源。
 3. 点击搜索结果后，桌面端才调用内置 CLI 读取对应文件的函数图。点击节点和源码行可双向定位，拖动画布平移，用左下角控件缩放。
-4. 点击「返回工作区」保留搜索条件。切换分支或文件变化后可手动刷新索引。工作区保存在当前会话，重启后需要重新选目录。
+4. 在工作区点击「反查 API」，选择「gRPC 方法」或「Go 函数」。也可以从函数图或调用链直接反查。展开命中项可查看各步调用位置和服务注册信息。
+5. 点击「返回工作区」保留搜索条件。切换分支或文件变化后可手动刷新索引。工作区保存在当前会话，重启后需要重新选目录。
 
 ### 构建 macOS 应用
 
