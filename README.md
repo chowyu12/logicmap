@@ -1,12 +1,14 @@
 # LogicMap
 
-LogicMap 默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。准备修改服务方法时，也可以从 gRPC 方法或 Go 函数反查受影响的 HTTP API，在桌面端展开调用路径，或用 CLI 导出结果。
+LogicMap 把 Go 源码中的条件、循环和返回值整理成可核对的业务步骤。默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。准备修改服务方法时，也可以从 gRPC 方法或 Go 函数反查受影响的 HTTP API，在桌面端展开调用路径，或用 CLI 导出结果。
 
-[快速开始](#快速开始) · [API 目录](#api-目录) · [反查 HTTP API](#反查-http-api) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
+[快速开始](#快速开始) · [API 目录](#api-目录) · [反查 HTTP API](#反查-http-api) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [实现逻辑](#从实现中读出业务规则) · [gRPC 缓存](#下游仓库没有检出时) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
 
 | 想回答的问题 | CLI 命令 | 桌面端入口 |
 | --- | --- | --- |
 | 这个接口在哪里注册，接收哪些字段？ | `api show POST /orders` | API 目录 → API 详情 |
+| 哪些条件会让订单提前返回？ | `api trace POST /orders -logic` | 追踪调用链 → 实现逻辑 |
+| 入口还调用了哪些函数？ | `api trace POST /orders` | 追踪调用链 → 调用树 |
 | 哪些仓库引用了这个包？ | `workspace` | 仓库依赖 → 展开导入路径 |
 | 这个请求最终由哪个服务处理？ | `api trace POST /路径 -rpc '*'` | API 详情 → 追踪调用链 → gRPC |
 | 修改一个服务方法会影响哪些 HTTP 接口？ | `api callers -rpc Inventory.Reserve` | 工作区 → 反查 API |
@@ -209,7 +211,15 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 
 ### 在自己的项目中追踪
 
-把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端搜索完整的 HTTP 方法和路径，打开 API 详情并点击「追踪调用链」。如果已经知道入口函数，也可从「函数」进入。中间默认展示「实现逻辑」。切换到「调用树」可展开各分支，同仓库调用优先展示，行号表示调用位置，排列顺序不代表运行顺序。点击箭头可折叠分支。递归和共享函数只展开一次，其他调用点标为「引用」。点击节点后切换到「选中路径」，或在左侧选择 gRPC 或普通调用，可查看从入口到目标的一条静态路径。右侧可核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
+在桌面端打开网关和下游服务所在目录，搜索 HTTP 方法和路径，在 API 详情中点击「追踪调用链」。也可以从「函数」选择入口。中间面板提供三个视图。
+
+| 视图 | 适用场景 | 操作 |
+| --- | --- | --- |
+| **实现逻辑**（默认） | 看条件、处理步骤和返回值 | 点击规则行，在右侧核对对应源码 |
+| **调用树** | 查看同一入口下的分支和跨仓库调用 | 用箭头折叠分支，选中函数后点击「查看实现逻辑」 |
+| **选中路径** | 沿一条路径从入口走到目标 | 从左侧选择 gRPC 或普通调用，在右侧核对生成客户端、服务描述和注册位置 |
+
+调用树优先排列同仓库的调用，行号指向调用位置。树的排列顺序不能用于推断运行顺序。递归和共享函数只展开一次，其他调用点标为「引用」。例如两处调用同一个校验函数时，两行都会保留。标为「候选」的实现需要结合实际注入或注册配置核实。
 
 假设网关、生成代码和服务端分别位于三个目录。先用 `workspace` 确认扫描范围，再用相同的目录集合追踪入口。请将下面的目录和函数名替换为项目中的实际值。
 
@@ -234,6 +244,25 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 ./bin/logicmap trace -func CreateOrder -logic -json .
 ```
 
+以 [CreateOrder](sample/order.go#L23-L37) 为例，第一条命令可以用来核对以下行为。
+
+| 源码行 | 条件 | 结果 |
+| --- | --- | --- |
+| 24–25 | 用户校验失败 | 返回「用户无效」，跳过后续处理 |
+| 27–30 | 用户校验通过 | 先计算总价，有优惠券时应用优惠 |
+| 31–32 | 锁定库存失败 | 返回「库存不足」，跳过保存和发布事件 |
+| 34–36 | 锁定库存成功 | 保存订单、发布事件，返回「订单创建成功」 |
+
+这里的优惠券判断只影响折扣，两个分支都会继续尝试锁库存。对于连续命中即返回的判断，桌面端会按源码顺序列出判定表，最后一行给出其余情况的结果。
+
+要在脚本里读取总览，可用 `jq` 将每个步骤关联到对应的函数和源码行。
+
+```sh
+./bin/logicmap api trace POST /orders -logic -json . |
+  jq -r '.Overview[] as $i | .Nodes[$i].Name as $fn |
+    .Logic[$i].Steps[]? | [$fn, .Line, .Depth, .Kind, .Text] | @tsv'
+```
+
 `-logic` 从 Go 语法树提取步骤和注释。JSON 中的 `Overview` 是选入总览的节点编号，`Logic` 按节点编号保存各函数的步骤。内容可包含源码表达式和字面量。总览按调用位置和方法名选取代表性实现，可能漏掉其他分支。复杂语句保留原表达式，候选路径、注释和静态推断都需要结合源码核实。
 
 ### 下游仓库没有检出时
@@ -242,6 +271,16 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 
 - 调用树标记「Go 缓存」，节点详情显示模块名、版本和源码。缓存不会增加工作区 HTTP 入口。CLI 的 JSON 用 `Repositories[].Cached` 标记缓存来源，默认不附源码，使用 `-json -cache-source` 可附带缓存中命中的函数源码。
 - 缓存版本只是静态分析依据，未必等于线上部署版本。各调用方按自己的依赖版本解析。遇到适用的 `replace` 或缺少指定版本时，分析器跳过该模块的缓存。可直接添加目标源码目录后重新追踪。若缓存仅有客户端和契约，仍需服务注册和实现源码才能继续向下追踪。
+
+**核对实际命中的缓存版本**。将路径和目录替换为自己的项目。下方命令仅列出调用图节点实际引用的缓存根目录，同一版本只输出一次。
+
+```sh
+./bin/logicmap api trace POST /v1/orders -json ./gateway |
+  jq -r '[.Nodes[] as $n | select(.Repositories[$n.Repo].Cached) |
+    .Roots[$n.Root]] | unique[]'
+```
+
+没有输出时，先检查目标是否已由工作区源码解析，再查看 `Gaps`。如果只想复现版本选择和缓存回退行为，可在 LogicMap 根目录运行 `go test -count=1 ./internal/analysis -run 'TestCachedRPC|TestCacheVersionPerCaller' -v`，测试使用临时缓存。
 
 ### 如何核对结果
 
@@ -336,7 +375,7 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 ## 分析范围与限制
 
 - **控制流**：展开 `if`、`else if`、`else`、初始化语句和提前返回。重复调用分别创建节点。
-- **折叠语句**：循环、`switch`、`select`、标签和跳转按单节点展示，后续连线只表示源码顺序。函数内流程图与跨函数静态调用图分别展示。工具不推导运行时分派、并发调度或 `defer` 执行顺序。
+- **函数图与实现逻辑** 在 `analyze` 函数图中，循环、`switch`、`select`、标签和跳转按单节点展示，后续连线只表示源码顺序。调用链的「实现逻辑」会另外展开 `for`、`range` 和普通 `switch` 中的步骤。函数内流程图与跨函数静态调用图分别展示。工具不推导运行时分派、并发调度或 `defer` 执行顺序。
 - **扫描范围**：递归扫描目录时跳过隐藏目录、`vendor`、`node_modules`、`target`、符号链接和 `*_test.go`。可显式指定单个测试文件。当前不按构建标签筛选文件。
 - **规模限制**：单个 Go 文件超过 32 MiB 时跳过并记录警告。多目录不共用总量上限，完整报告的内存占用随源码和节点数增长。单个函数超过 350 个节点时，界面保留源码并跳过图形布局。
 
@@ -351,6 +390,8 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 | [workspace.js](workspace.js) | 多目录工作区、模块筛选、函数搜索和仓库依赖 |
 | [trace.go](trace.go) / [trace.js](trace.js) | CLI 路径筛选、桌面端调用链与源码证据 |
 | [trace.go 分析器](internal/analysis/trace.go) / [grpc.go](internal/analysis/grpc.go) | 解析 Go 调用目标、服务描述和注册实现 |
+| [cache.go](internal/analysis/cache.go) / [缓存测试](internal/analysis/cache_test.go) | 按调用方版本查找本机 gRPC 模块 |
+| [logic.go](internal/analysis/logic.go) / [规则测试](internal/analysis/logic_test.go) | 提取实现步骤、判定表和总览节点 |
 | [project.js](project.js) | 报告读取、函数搜索、图形布局和源码联动 |
 | [internal/demo](internal/demo) / [app.js](app.js) | 订单演示和示例快照对比 |
 
