@@ -10,11 +10,17 @@ import (
 )
 
 func run(args []string, w io.Writer) error {
-	if len(args) > 0 && args[0] == "trace" {
+	if len(args) == 0 {
+		return apiCommand(nil, w)
+	}
+	if args[0] == "api" {
+		return apiCommand(args[1:], w)
+	}
+	if args[0] == "trace" {
 		return trace(args[1:], w)
 	}
-	const usage = "logicmap trace -func Name [-rpc 关键字 | -json] [-depth 16] [目录 ...]\nlogicmap workspace [-json] [目录 ...]\nlogicmap analyze [-json] [-func Name] [文件或目录 ...]"
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	const usage = apiUsage + "\nlogicmap trace -func Name [-rpc 关键字 | -json] [-depth 16] [目录 ...]\nlogicmap workspace [-json] [目录 ...]\nlogicmap analyze [-json] [-func Name] [文件或目录 ...]"
+	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(w, usage)
 		return nil
 	}

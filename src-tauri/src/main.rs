@@ -142,6 +142,31 @@ async fn trace_calls(
         &roots,
     )
 }
+#[tauri::command]
+async fn trace_api(
+    state: tauri::State<'_, Roots>,
+    method: String,
+    url: String,
+    repo: usize,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    if roots.is_empty() || !url.starts_with('/') || !method.chars().all(|x| x.is_ascii_uppercase())
+    {
+        return Err("请刷新工作区后重新选择接口".into());
+    }
+    run(
+        &[
+            "api",
+            "trace",
+            "-json",
+            "-repo",
+            &repo.to_string(),
+            &method,
+            &url,
+        ],
+        &roots,
+    )
+}
 fn main() {
     tauri::Builder::default()
         .manage(Roots::default())
@@ -149,7 +174,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             workspace,
             analyze_file,
-            trace_calls
+            trace_calls,
+            trace_api
         ])
         .run(tauri::generate_context!())
         .expect("failed to start LogicMap");

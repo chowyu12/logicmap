@@ -29,11 +29,13 @@ window.addEventListener(
 );
 export async function openTrace(entry) {
   const id = ++generation;
-  layer.innerHTML =
-    "<header><strong>调用链</strong><button>返回函数图</button></header><p>正在本地解析工作区中的函数、客户端和服务注册…</p>";
+  const fromAPI = !!entry.method;
+  layer.innerHTML = `<header><strong>调用链</strong><button>返回${fromAPI ? "API 详情" : "函数图"}</button></header><p>正在本地解析工作区中的函数、客户端和服务注册…</p>`;
   q("button").onclick = close;
   try {
-    const graph = JSON.parse(await invoke("trace_calls", entry));
+    const graph = JSON.parse(
+      await invoke(fromAPI ? "trace_api" : "trace_calls", entry),
+    );
     if (id === generation) render(graph);
   } catch (error) {
     if (id === generation) q("p").textContent = String(error);
@@ -55,7 +57,7 @@ function render(g) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(nodes[0].Name)}</b><small>${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回函数图</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle">从入口到目标 <small>静态分析 · 候选路径需核实</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -92,19 +94,23 @@ function render(g) {
   }
   function draw(bottom) {
     const path = [0, ...trail.map((e) => e.To)];
-    q("#steps").innerHTML = path
-      .map((idx, k) => {
-        const n = nodes[idx],
-          e = trail[k - 1];
-        const link = e
-          ? `<div class="connector ${e.RPC ? "wire" : ""}">↓ L${e.Line} · ${esc(e.RPC ? "gRPC · " + e.RPC : e.Kind === "interface" ? "接口实现" : "Go 调用")}${e.Candidate ? ' <em class="orange">候选</em>' : ""}</div>`
-          : "";
-        return (
-          link +
-          `<button class="step ${active === k ? "selected" : ""}" data-step="${k}"><small>${k === 0 ? "入口" : e.RPC ? "服务端实现" : "函数"} · ${esc(repo(n))}</small><b>${esc(n.Name)}</b><small>${where(n)}</small></button>`
-        );
-      })
-      .join("");
+    q("#steps").innerHTML =
+      (g.API
+        ? `<div class="httpStart"><b>${esc(g.API.Method)} ${esc(g.API.Path)}</b><small>注册 · ${where(g.API.Registration)}</small></div><div class="connector">↓ HTTP Handler</div>`
+        : "") +
+      path
+        .map((idx, k) => {
+          const n = nodes[idx],
+            e = trail[k - 1];
+          const link = e
+            ? `<div class="connector ${e.RPC ? "wire" : ""}">↓ L${e.Line} · ${esc(e.RPC ? "gRPC · " + e.RPC : e.Kind === "interface" ? "接口实现" : "Go 调用")}${e.Candidate ? ' <em class="orange">候选</em>' : ""}</div>`
+            : "";
+          return (
+            link +
+            `<button class="step ${active === k ? "selected" : ""}" data-step="${k}"><small>${k === 0 ? "入口" : e.RPC ? "服务端实现" : "函数"} · ${esc(repo(n))}</small><b>${esc(n.Name)}</b><small>${where(n)}</small></button>`
+          );
+        })
+        .join("");
     if (bottom) q("#steps").scrollTop = q("#steps").scrollHeight;
     const idx = path[active],
       n = nodes[idx],

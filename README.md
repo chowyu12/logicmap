@@ -1,13 +1,14 @@
 # LogicMap
 
-LogicMap 从 Go 入口函数出发，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。可以在桌面端逐层查看调用点和源码，也可以用 CLI 导出调用图。
+LogicMap 默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普通调用、客户端封装和 gRPC 服务注册追踪到另一个仓库的具体实现。可以在桌面端逐层查看调用点和源码，也可以用 CLI 导出调用图。
 
-[快速开始](#快速开始) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
+[快速开始](#快速开始) · [API 目录](#api-目录) · [多仓库工作区](#多仓库工作区) · [追踪 gRPC 调用链](#从入口追踪跨仓库调用) · [桌面应用](#桌面应用) · [浏览器预览](#浏览器预览)
 
 | 想回答的问题 | CLI 命令 | 桌面端入口 |
 | --- | --- | --- |
+| 这个接口在哪里注册，接收哪些字段？ | `api show POST /orders` | API 目录 → API 详情 |
 | 哪些仓库引用了这个包？ | `workspace` | 仓库依赖 → 展开导入路径 |
-| 这个请求最终由哪个服务处理？ | `trace -func 入口名 -rpc '*'` | 函数图 → 追踪调用链 → gRPC |
+| 这个请求最终由哪个服务处理？ | `api trace POST /orders -rpc '*'` | API 详情 → 追踪调用链 → gRPC |
 | 这个条件成立后会走哪条分支？ | `analyze -func 函数名` | 函数图 → 节点详情 |
 
 所有分析均在本机完成，无需模型密钥，不编译、运行或上传所选项目，也不下载所选项目的依赖。离线 HTML 支持导入工作区索引和函数分析报告。交互式调用链追踪需要桌面应用。
@@ -20,12 +21,13 @@ LogicMap 从 Go 入口函数出发，沿普通调用、客户端封装和 gRPC �
 git clone https://github.com/chowyu12/logicmap.git
 cd logicmap
 go build -trimpath -o bin/logicmap .
-./bin/logicmap workspace .
-./bin/logicmap trace -func ScanMany -depth 3 .
+./bin/logicmap
+./bin/logicmap api show POST /orders
+./bin/logicmap api trace POST /orders
 ./bin/logicmap analyze sample
 ```
 
-前两条分析命令索引 LogicMap 自身，并从 `ScanMany` 开始追踪三层调用。最后一条列出订单示例中的四个函数。
+不带参数时，CLI 列出当前目录的 HTTP 接口。[订单示例](examples/http/orders.go) 使用标准库注册 `POST /orders`。通过 `api show` 查看接口定义、注册行、入口函数和响应字段，通过 `api trace` 查看从 `(*API).Submit` 到 `CreateOrder` 的 Go 调用。这个示例不发起 RPC。最后一条命令列出订单示例中的四个函数。
 
 ```text
 order.go:23  CreateOrder  (11 节点)
@@ -54,6 +56,28 @@ flowchart TD
 ```
 
 上图节选自示例逻辑。要查看完整流程，可在桌面应用中打开 `sample/`，或把下方生成的报告导入浏览器。
+
+## API 目录
+
+在桌面端同时打开网关、生成客户端和服务端所在的目录。工作区默认显示 API 目录，支持按仓库和 HTTP 方法筛选，也可搜索路径、分组、描述、处理函数和请求响应类型。点开接口后选择「追踪调用链」，可直接查看下游 gRPC 的注册点和具体实现。选择「入口函数图」可单独查看处理函数的分支。
+
+下面以分散在三个目录的服务为例。请将路径和接口名换成项目实际值。选项放在目录前，路径参数使用注册时的模板。
+
+```sh
+./bin/logicmap api list ./gateway ./contracts ./services
+./bin/logicmap api search orders ./gateway ./contracts ./services
+./bin/logicmap api show POST /v1/orders ./gateway ./contracts ./services
+./bin/logicmap api trace POST /v1/orders -rpc '*' ./gateway ./contracts ./services
+./bin/logicmap api trace POST /v1/orders -rpc Inventory.Reserve ./gateway ./contracts ./services
+./bin/logicmap api trace POST /v1/orders -json ./gateway ./contracts ./services > calls.json
+```
+
+- `api list` 和 `api search` 的 `#N` 为本次索引的仓库编号。同一方法和路径出现多次时，保持相同目录集合，使用 `-repo N` 指定入口仓库。下游查找仍覆盖全部目录。
+- `api trace` 默认输出调用图。加 `-rpc '*'` 只显示匹配到的 gRPC 路径；没有匹配时请去掉该选项查看普通调用和未解析项。加 `-json` 可导出含 `API` 入口信息的完整图，不能与 `-rpc` 同用。
+- 支持 `HandleFunc`、`Handle`、常见大写 HTTP 动词注册、静态 `Group` 前缀，以及含 `Method`、`Path`、`Handler` 的路由结构体和同次注册的 `WithPrefix` 选项。未指定方法的标准库路由显示为 `ANY`。
+- 从常见的 `.api` 声明中提取分组、说明、请求和响应类型及第一层字段。按仓库、模块、方法、完整路径和处理函数合并 Go 注册与声明，兼容生成函数附加 `Handler` 后缀。没有契约信息时仅显示可确认的注册和入口。
+- 静态扫描无法确认实际挂载和部署状态。动态路径可能被跳过，匿名函数、动态绑定或只有声明的接口会标为待确认。包含接口描述和字段注释的索引也可能涉及内部信息。
+- 本地运行 `go test -count=1 ./internal/analysis -run TestHTTPThroughGRPC -v` 可验证从 HTTP 路由到客户端封装、gRPC 注册和服务实现的完整链路。测试仓库由测试程序临时创建。
 
 ## 多仓库工作区
 
@@ -107,7 +131,7 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace' -v
 
 ### 在自己的项目中追踪
 
-把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端搜索入口函数，打开函数图后点击「追踪调用链」。左侧可切换 gRPC 和全部调用，中间查看从入口到所选目标的一条最短静态路径，右侧核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
+把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端切换到「函数」并搜索入口函数，打开函数图后点击「追踪调用链」。左侧可切换 gRPC 和全部调用，中间查看从入口到所选目标的一条最短静态路径，右侧核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
 
 假设网关、生成代码和服务端分别位于三个目录。先用 `workspace` 确认扫描范围，再用相同的目录集合追踪入口。请将下面的目录和函数名替换为项目中的实际值。
 
@@ -182,7 +206,7 @@ npm run app
 ```
 
 1. 启动后点击「选择一个或多个目录」。可选仓库共同的父目录，也可用「添加目录」合并其他位置。移除目录仅更新本次工作区，不删除文件。
-2. 在「整个工作区」搜索函数、包名或路径，也可在左侧限定仓库，在「模块」中选择具体模块。点击「仓库依赖」查看导入关系和候选来源。
+2. 在「API 目录」搜索 HTTP 路径，或切换到「函数」搜索函数、包名或路径，也可在左侧限定仓库，在「模块」中选择具体模块。点击「仓库依赖」查看导入关系和候选来源。
 3. 点击搜索结果后，桌面端才调用内置 CLI 读取对应文件的函数图。点击节点和源码行可双向定位，拖动画布平移，用左下角控件缩放。
 4. 点击「返回工作区」保留搜索条件。切换分支或文件变化后可手动刷新索引。工作区保存在当前会话，重启后需要重新选目录。
 
@@ -216,6 +240,7 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 
 | 位置 | 职责 |
 | --- | --- |
+| [api.go](api.go) / [路由识别](internal/analysis/api.go) / [接口定义](internal/analysis/api_dsl.go) | API 目录、契约合并、入口绑定与追踪 |
 | [main.go](main.go) | CLI 参数、文本和 JSON 输出 |
 | [internal/analysis](internal/analysis) | 目录扫描、Go AST 解析和函数内流程图生成 |
 | [src-tauri](src-tauri) / [sidecar.js](sidecar.js) | 原生目录选择、内置 CLI 的构建和调用 |

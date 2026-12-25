@@ -1,3 +1,4 @@
+import { openTrace } from "./trace.js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   createIcons,
@@ -55,7 +56,8 @@ let ws,
   paths = [],
   repos = [],
   selected = -1,
-  tab = "functions",
+  tab = "apis",
+  httpMethod = "",
   filter = "",
   term = "",
   generated = false,
@@ -67,7 +69,8 @@ let ws,
   scroll = 0;
 const clear = () => {
   selected = -1;
-  tab = "functions";
+  tab = "apis";
+  httpMethod = "";
   filter = term = modulePath = "";
   limit = 60;
   scroll = 0;
@@ -109,6 +112,8 @@ export function useIndex(r, roots = r.Roots) {
       group.name += " · #" + (group.id + 1);
     }
   }
+  for (const group of groups) group.apiCount = 0;
+  for (const api of r.APIs || []) groups[api.Repo].apiCount++;
   ws = r;
   paths = roots;
   repos = groups;
@@ -166,8 +171,8 @@ function render() {
     page.insertAdjacentHTML(
       "beforeend",
       `<div class="landing"><div><span class="hero">${icon("folder-tree")}</span>
- <h1>从本地源码创建工作区</h1>
- <p>选择一个父目录，或同时选择多个仓库。<br>LogicMap 会识别 Git 仓库和 Go 模块，建立可搜索的函数索引。</p>
+ <h1>从 HTTP 接口追踪调用链</h1>
+ <p>选择一个父目录，或同时选择多个仓库。<br>按路径搜索 API，查看请求和响应，追踪下游 gRPC 实现。</p>
  ${button("open", icon("folder-open") + "选择一个或多个目录", "primary")}
  ${button("demo", "先看订单示例 " + icon("arrow-right"))}
  <small>本机只读分析 · 不执行项目代码</small></div></div>`,
@@ -188,7 +193,7 @@ function render() {
  <div class="stats">${[
    [repos.filter((r) => r.Git).length, "Git 仓库", "git-branch"],
    [modules.length, "Go 模块", "box"],
-   [ws.Files?.length || 0, "Go 文件", "file-code-2"],
+   [ws.APIs?.length || 0, "HTTP 接口", "network"],
    [repos.reduce((a, r) => a + r.count, 0), "函数与方法", "braces"],
  ]
    .map(
@@ -225,7 +230,7 @@ function library() {
         button(
           "repo:" + r.id,
           icon(r.Git ? "git-branch" : "folder-tree") +
-            `<div><b>${esc(r.name)}</b><small>${esc(r.Path === "." ? ws.Roots[r.Root] : r.Path)}</small></div><small>${fmt(r.count)}</small>`,
+            `<div><b>${esc(r.name)}</b><small>${esc(r.Path === "." ? ws.Roots[r.Root] : r.Path)}</small></div><small>${fmt(tab === "apis" ? r.apiCount : r.count)}</small>`,
           r.id === selected ? "chosen" : "",
           r.location,
         ),
@@ -236,12 +241,26 @@ function library() {
 function scope() {
   const r = repos[selected];
   q(".scope").innerHTML =
-    `<div><h2>${esc(r?.name || "整个工作区")}</h2><small title="${esc(r?.location || "")}">${esc(r?.location || paths.length + " 个根目录 · " + repos.filter((x) => !x.Git).length + " 组普通目录源码")}</small></div><div class="tabs">${button("functions", icon("braces") + "函数", tab === "functions" ? "active" : "")}${button("links", icon("network") + "仓库依赖", tab === "links" ? "active" : "")}${button("modules", icon("box") + "模块", tab === "modules" ? "active" : "")}</div>`;
+    `<div><h2>${esc(r?.name || "整个工作区")}</h2><small title="${esc(r?.location || "")}">${esc(r?.location || paths.length + " 个根目录 · " + repos.filter((x) => !x.Git).length + " 组普通目录源码")}</small></div><div class="tabs">${button("apis", icon("layers") + "API 目录", tab === "apis" ? "active" : "")}${button("functions", icon("braces") + "函数", tab === "functions" ? "active" : "")}${button("links", icon("network") + "仓库依赖", tab === "links" ? "active" : "")}${button("modules", icon("box") + "模块", tab === "modules" ? "active" : "")}</div>`;
   q(".tools").innerHTML =
-    `<div class="query">${icon("search")}<input aria-label="搜索工作区" placeholder="${tab === "functions" ? "搜索函数、包名或文件路径" : tab === "links" ? "搜索仓库或 import 路径" : "搜索模块路径"}" value="${esc(term)}"></div>` +
+    `<div class="query">${icon("search")}<input aria-label="搜索工作区" placeholder="${tab === "apis" ? "搜索 URL、接口描述、分组或 Handler" : tab === "functions" ? "搜索函数、包名或文件路径" : tab === "links" ? "搜索仓库或 import 路径" : "搜索模块路径"}" value="${esc(term)}"></div>` +
     (tab === "functions"
       ? `<label><input type="checkbox" ${generated ? "checked" : ""}>显示生成代码</label>`
       : "");
+  if (tab === "apis") {
+    const methods = [
+      ...new Set((ws.APIs || []).map((api) => api.Method)),
+    ].sort();
+    q(".tools").insertAdjacentHTML(
+      "beforeend",
+      `<select aria-label="HTTP 方法"><option value="">全部方法</option>${methods.map((m) => `<option ${m === httpMethod ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>`,
+    );
+    q("select").onchange = (e) => {
+      httpMethod = e.target.value;
+      limit = 60;
+      results();
+    };
+  }
   if (modulePath)
     q(".tools").insertAdjacentHTML(
       "beforeend",
@@ -270,7 +289,40 @@ function results(more = false) {
   const add = (html) => {
     if (++count <= limit) rows.push(html());
   };
-  if (tab === "functions") {
+  if (tab === "apis") {
+    for (const [i, a] of (ws.APIs || []).entries()) {
+      if (
+        (selected >= 0 && a.Repo !== selected) ||
+        (httpMethod && a.Method !== httpMethod)
+      )
+        continue;
+      if (
+        needle &&
+        ![
+          a.Method,
+          a.Path,
+          a.Handler,
+          a.Description,
+          a.Group,
+          a.Request,
+          a.Response,
+          repos[a.Repo].name,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle)
+      )
+        continue;
+      add(() =>
+        button(
+          "api:" + i,
+          `<em class="verb ${a.Method === "GET" ? "blue" : a.Method === "DELETE" ? "red" : a.Method === "POST" ? "green" : "orange"}">${esc(a.Method)}</em><div><b>${esc(a.Path)}</b><small>${esc(a.Description || a.Handler)}</small></div>${a.Issue ? '<em class="orange">待确认</em>' : ""}<span class="origin">${esc(repos[a.Repo].name)} · ${esc(a.Group)}</span>${icon("chevron-right")}`,
+          "match apiRow",
+          a.Handler,
+        ),
+      );
+    }
+  } else if (tab === "functions") {
     for (const r of groups)
       for (let i = 0; i < r.files.length; i++) {
         const f = r.files[i];
@@ -336,7 +388,9 @@ function results(more = false) {
   list.innerHTML =
     `<div class="eyebrow">${fmt(count)} 条结果${tab === "links" ? " · 根据 Go import 与本地包路径匹配，未验证运行时调用" : tab === "functions" && !desktop ? " · 索引仅含位置，查看源码请导入 analyze 报告" : ""}</div>` +
     (rows.join("") ||
-      "<p>没有匹配的结果。可切换仓库、清除筛选或检查所选目录。</p>") +
+      (tab === "apis"
+        ? "<p>没有匹配的 HTTP 接口。请检查目录与筛选条件，或切换到「函数」查看 Go 代码。</p>"
+        : "<p>没有匹配的结果。可切换仓库、清除筛选或检查所选目录。</p>")) +
     (count > limit ? button("more", "加载更多", "more") : "");
   list.scrollTop = prev;
   refresh();
@@ -357,6 +411,22 @@ page.onclick = (e) => {
     results(true);
     return;
   }
+  if (action === "api") {
+    apiDetails(ws.APIs[a]);
+    return;
+  }
+  if (action === "dismiss") {
+    q(".apiOverlay")?.remove();
+    return;
+  }
+  if (action === "endpoint") {
+    const item = ws.APIs[a];
+    return openTrace({ method: item.Method, url: item.Path, repo: item.Repo });
+  }
+  if (action === "handler") {
+    const loc = ws.APIs[a].Entry;
+    return openFunction(repos[loc.Repo], loc.Path, loc.Name, loc.Line);
+  }
   if (action === "file") {
     const r = repos[a],
       f = r.files[b],
@@ -365,19 +435,7 @@ page.onclick = (e) => {
       notify(f.Path + ":" + s.Line + " · 请导入含源码的 analyze 报告");
       return;
     }
-    return perform(async () => {
-      const json = await invoke("analyze_file", {
-        index: r.Root,
-        path: f.Path,
-        name: s.Name,
-      });
-      scroll = q(".results").scrollTop;
-      const data = JSON.parse(json);
-      data.Project = r.name;
-      data.Files[0].Path = f.Path;
-      showFile(data, s.Line, r.Root);
-      page.replaceChildren();
-    });
+    return openFunction(r, f.Path, s.Name, s.Line);
   }
   modulePath = "";
   if (action === "repo" || action === "module") {
@@ -387,8 +445,56 @@ page.onclick = (e) => {
       modulePath = repos[selected].Modules[+b].Path;
     }
     library();
-  } else tab = action;
+  } else {
+    tab = action;
+    library();
+  }
   limit = 60;
   term = "";
   scope();
 };
+function openFunction(r, path, name, line) {
+  return perform(async () => {
+    const data = JSON.parse(
+      await invoke("analyze_file", { index: r.Root, path, name }),
+    );
+    scroll = q(".results").scrollTop;
+    data.Project = r.name;
+    data.Files[0].Path = path;
+    showFile(data, line, r.Root);
+    page.replaceChildren();
+  });
+}
+function apiDetails(a) {
+  const i = ws.APIs.indexOf(a);
+  const source = (label, loc) =>
+    loc
+      ? `<div class="apiSource"><small>${label}</small><code>${esc(loc.Path)}:${Number(loc.Line)}</code></div>`
+      : "";
+  const schema = (title, name, fields) =>
+    `<h4>${title} <code>${esc(name || "未声明")}</code></h4>${(fields || []).map((f) => `<div class="apiField"><b>${esc(f.Name)}</b><code>${esc(f.Type)}</code><span>${esc(f.Comment)}</span></div>`).join("")}`;
+  const panel = document.createElement("div");
+  panel.className = "apiOverlay";
+  panel.innerHTML = `<div class="apiDetail" role="dialog" aria-label="API 详情"><div class="panelTitle">API 详情 · ${esc(repos[a.Repo].name)}${button("dismiss", icon("x"), "", "关闭详情")}</div>
+ <div class="apiBody"><div class="endpoint"><em class="verb">${esc(a.Method)}</em><b>${esc(a.Path)}</b></div>
+ <p>${esc(a.Description || a.Handler)}</p>
+ ${a.Issue ? `<p>${esc(a.Issue)}</p>` : desktop ? `<div class="apiActions">${button("endpoint:" + i, icon("network") + "追踪调用链", "primary")}${button("handler:" + i, icon("file-code-2") + "入口函数图")}</div>` : "<p>在桌面应用中打开源码工作区，可追踪下游调用。</p>"}
+ <h4>入口与证据</h4><b>${esc(a.Entry?.Name || a.Handler)}</b>
+ ${source("接口定义", a.Definition)}${source("路由注册", a.Registration)}${source("入口函数", a.Entry)}
+ ${schema("请求", a.Request, a.RequestFields)}${schema("响应", a.Response, a.ResponseFields)}</div></div>`;
+  panel.onclick = (e) => {
+    if (e.target === panel) panel.remove();
+  };
+  page.append(panel);
+  refresh();
+}
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key === "Escape" && q(".apiOverlay")) {
+      q(".apiOverlay").remove();
+      e.stopImmediatePropagation();
+    }
+  },
+  true,
+);

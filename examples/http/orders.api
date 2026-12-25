@@ -1,0 +1,8 @@
+type OrderResult {
+    Result string `json:"result"` // 订单处理结果
+}
+service orders {
+    @doc "创建订单并返回处理结果"
+    @handler Submit
+    post /orders returns (OrderResult)
+}

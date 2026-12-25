@@ -13,6 +13,8 @@ import (
 )
 
 type TraceOptions struct {
+	HTTPMethod, URL   string
+	Repo              int
 	Func, File        string
 	Root, Line, Depth int
 }
@@ -33,6 +35,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	API          *API `json:",omitempty"`
 	Version      int
 	Roots        []string
 	Repositories []Repository
@@ -412,7 +415,7 @@ func (r *resolver) concrete(t named) []named {
 
 func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	var graph CallGraph
-	if o.Func == "" || o.Depth < 1 || o.Depth > 64 {
+	if (o.Func == "" && o.HTTPMethod == "") || o.Depth < 1 || o.Depth > 64 {
 		return graph, fmt.Errorf("需要 -func 入口名和 1 到 64 的追踪深度")
 	}
 	r := resolver{dirs: map[string]*unit{}, packages: map[string][]*unit{}, services: map[named]service{}, bindings: map[string][]registration{}, config: o}
@@ -421,6 +424,27 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 		return graph, err
 	}
 	graph = CallGraph{Version: 1, Roots: ws.Roots, Repositories: ws.Repositories, Warnings: ws.Warnings}
+	if o.HTTPMethod != "" {
+		api, err := ws.FindAPI(o.HTTPMethod, o.URL, o.Repo)
+		if err != nil {
+			return graph, err
+		}
+		if api.Entry == nil {
+			return graph, fmt.Errorf("%s %s: %s", api.Method, api.Path, api.Issue)
+		}
+		graph.API = &api
+		o.Func = api.Entry.Name
+		o.Line = api.Entry.Line
+		for _, u := range r.dirs {
+			if u.root == api.Entry.Root {
+				for _, f := range u.files {
+					if f.path == api.Entry.Path {
+						r.entries = append(r.entries, f)
+					}
+				}
+			}
+		}
+	}
 	var entries []*method
 	for _, f := range r.entries {
 		r.load(f.unit)

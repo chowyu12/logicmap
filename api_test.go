@@ -1,0 +1,32 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"github.com/chowyu12/logicmap/internal/analysis"
+	"strings"
+	"testing"
+)
+
+func TestAPICommands(t *testing.T) {
+	var b bytes.Buffer
+	for _, args := range [][]string{nil, {"api", "list", "."}, {"api", "search", "创建订单", "."}, {"api", "show", "POST", "/orders", "."}} {
+		b.Reset()
+		if err := run(args, &b); err != nil || !strings.Contains(b.String(), "POST /orders") {
+			t.Fatal(args, b.String(), err)
+		}
+	}
+	if !strings.Contains(b.String(), "OrderResult") {
+		t.Fatal(b.String())
+	}
+	for _, args := range [][]string{{"api", "trace", "POST", "/orders", "-json", "."}, {"api", "trace", "-json", "-repo", "0", "POST", "/orders", "--", "."}} {
+		b.Reset()
+		if err := run(args, &b); err != nil {
+			t.Fatal(err)
+		}
+		var g analysis.CallGraph
+		if err := json.Unmarshal(b.Bytes(), &g); err != nil || g.API == nil || len(g.Nodes) < 2 || g.Nodes[1].Name != "CreateOrder" {
+			t.Fatal(err, g)
+		}
+	}
+}

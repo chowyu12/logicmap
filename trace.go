@@ -34,14 +34,17 @@ func trace(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *jsonMode {
+	return writeGraph(w, g, *jsonMode, *rpc)
+}
+func writeGraph(w io.Writer, g analysis.CallGraph, jsonMode bool, rpc string) error {
+	if jsonMode {
 		return json.NewEncoder(w).Encode(g)
 	}
 	for _, warning := range g.Warnings {
 		fmt.Fprintln(w, "警告", warning)
 	}
-	if *rpc != "" {
-		return writePaths(w, g, *rpc)
+	if rpc != "" {
+		return writePaths(w, g, rpc)
 	}
 	for i, n := range g.Nodes {
 		fmt.Fprintf(w, "#%d [%d] %s:%d %s\n", i, n.Root, n.Path, n.Line, n.Name)

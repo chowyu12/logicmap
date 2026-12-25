@@ -322,3 +322,94 @@ body.loading:after {
     padding: 7px;
   }
 }
+#hub select {
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  color: #52627a;
+}
+.verb {
+  display: inline-block;
+  text-align: center;
+  min-width: 58px;
+  font: 600 11px var(--mono);
+  padding: 6px;
+  border-radius: 6px;
+}
+.apiRow .origin {
+  max-width: 24%;
+}
+.apiRow small {
+  font-size: 13px;
+}
+.apiOverlay {
+  position: fixed;
+  inset: 0;
+  background: #16284640;
+  display: flex;
+  justify-content: flex-end;
+  z-index: 5;
+}
+.apiDetail {
+  width: min(560px, 70vw);
+  background: white;
+  box-shadow: -12px 0 40px #172b5014;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.apiDetail .panelTitle {
+  position: sticky;
+  top: 0;
+  background: white;
+}
+.apiBody {
+  padding: 25px;
+}
+.apiBody p {
+  white-space: pre-line;
+}
+.apiActions,
+.endpoint,
+.apiSource {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.endpoint b {
+  font: 600 17px var(--mono);
+}
+.apiSource {
+  margin: 12px 0;
+  font-size: 12px;
+  align-items: baseline;
+}
+.apiSource small {
+  min-width: 60px;
+}
+.apiField {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.5fr;
+  gap: 10px;
+  padding: 11px 4px;
+  border-top: 1px solid #edf1f8;
+  font-size: 12px;
+}
+.apiField span {
+  color: #63728b;
+}
+.apiBody h4 code {
+  margin-left: 10px;
+  font-weight: 400;
+}
+body:has(#trace:not(:empty)) #hub {
+  visibility: hidden;
+}
+.httpStart {
+  background: #e9f2ff;
+  color: #2852ad;
+  text-align: center;
+  padding: 16px;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}

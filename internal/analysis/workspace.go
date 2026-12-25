@@ -18,6 +18,7 @@ import (
 // All references are local to an index. Module paths are not checkout identities.
 type Workspace struct {
 	Version      int
+	APIs         []API
 	Roots        []string
 	Repositories []Repository
 	Files        []IndexedFile
@@ -105,7 +106,7 @@ func walk(root string, dir func(string), visit func(string, []byte) error, warn 
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || filepath.Ext(p) != ".go" || p != root && strings.HasSuffix(p, "_test.go") {
+		if !d.Type().IsRegular() || (filepath.Ext(p) != ".go" && !(dir != nil && filepath.Ext(p) == ".api")) || p != root && strings.HasSuffix(p, "_test.go") {
 			return nil
 		}
 		stat, err := d.Info()
@@ -136,6 +137,7 @@ type sourceVisitor func(root, repo int, path, pkg string, src []byte, file *ast.
 
 func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 	w := Workspace{Version: 1}
+	api := newAPIIndex()
 	roots, err := Roots(paths)
 	if err != nil {
 		return w, err
@@ -204,6 +206,14 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 			parent := filepath.Dir(p)
 			s := scopes[parent]
 			id := ensure(s)
+			module := ""
+			if s.modRoot != "" {
+				module = relative(root, s.modRoot)
+			}
+			if filepath.Ext(p) == ".api" {
+				api.contract(ri, id, rel, module, b)
+				return nil
+			}
 			fs := token.NewFileSet()
 			f, e := parser.ParseFile(fs, rel, b, parser.SkipObjectResolution|parser.ParseComments)
 			if e != nil {
@@ -220,6 +230,7 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 				}
 				packages[pkg][id] = true
 			}
+			api.goFile(ri, id, rel, module, pkg, fs, f)
 			if visitSource != nil {
 				visitSource(ri, id, rel, pkg, b, f)
 			}
@@ -246,6 +257,7 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 			return w, err
 		}
 	}
+	api.finish(&w)
 	// Keep alternative checkouts as candidates; never infer RPCs from an import.
 	for from, paths := range imports {
 		type key struct {
