@@ -172,6 +172,24 @@ async fn trace_api(
     )
 }
 #[tauri::command]
+async fn database_callers(
+    state: tauri::State<'_, Roots>,
+    table: String,
+    column: String,
+    access: String,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    if roots.is_empty() {
+        return Err("请重新打开工作区".into());
+    }
+    run(
+        &[
+            "api", "callers", "-json", "-table", &table, "-column", &column, "-access", &access,
+        ],
+        &roots,
+    )
+}
+#[tauri::command]
 async fn api_callers(
     state: tauri::State<'_, Roots>,
     rpc: Option<String>,
@@ -226,6 +244,7 @@ fn main() {
             analyze_file,
             trace_calls,
             trace_api,
+            database_callers,
             api_callers
         ])
         .run(tauri::generate_context!())

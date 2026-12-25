@@ -7,6 +7,8 @@ import (
 )
 
 type CallerReport struct {
+	Database                                 *DatabaseTarget `json:",omitempty"`
+	MatchedAPIs                              int
 	Roots                                    []string
 	Repositories                             []Repository
 	Warnings                                 []string
@@ -16,6 +18,8 @@ type CallerReport struct {
 	Matches                                  []CallerPath
 }
 type CallerPath struct {
+	apiIndex     int
+	Access       *DatabaseAccess `json:",omitempty"`
 	Method, Path string
 	Repo         int
 	Registration *Location
@@ -31,9 +35,14 @@ type arc struct {
 // Callers walks the union of all HTTP-reachable functions once. A service
 // method matches the dispatch edge, never a plain Go call to the same server.
 func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
-	out := CallerReport{Matches: []CallerPath{}}
-	if (rpc == "") == (o.Func == "") || o.Line < 0 || o.Root < -1 || rpc != "" && (o.File != "" || o.Line != 0 || o.Root >= 0) {
-		return out, fmt.Errorf("请指定 -rpc 服务名.方法名 或 -func 函数名，位置参数仅适用于函数")
+	return callers(paths, rpc, o, nil)
+}
+func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget) (CallerReport, error) {
+	out := CallerReport{Matches: []CallerPath{}, Database: db}
+	if db == nil {
+		if (rpc == "") == (o.Func == "") || o.Line < 0 || o.Root < -1 || rpc != "" && (o.File != "" || o.Line != 0 || o.Root >= 0) {
+			return out, fmt.Errorf("请指定 -rpc 服务名.方法名 或 -func 函数名，位置参数仅适用于函数")
+		}
 	}
 	r := newResolver(o)
 	ws, err := index(paths, r.collect)
@@ -43,7 +52,7 @@ func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
 	out.Roots, out.Repositories, out.Warnings = ws.Roots, ws.Repositories, ws.Warnings
 	out.TotalAPIs = len(ws.APIs)
 	var target *method
-	if rpc == "" {
+	if rpc == "" && db == nil {
 		matches := r.matches(o)
 		if len(matches) == 0 {
 			return out, fmt.Errorf("未找到函数 %s", o.Func)
@@ -92,9 +101,18 @@ func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
 		}, func(int, string, string) { out.Gaps++ })
 	}
 	out.Visited = len(queue)
+	if db != nil {
+		out.databasePaths(ws.APIs, entries, incoming, queue)
+	} else {
+		out.paths(ws.APIs, entries, incoming, target, seeds, nil, nil)
+		out.MatchedAPIs = len(out.Matches)
+	}
+	return out, nil
+}
+func (out *CallerReport) paths(apis []API, entries map[Location]*method, incoming map[*method][]arc, target *method, seeds, tail []arc, access *DatabaseAccess) {
 	confirmed := backtrack(incoming, target, seeds, false)
 	all := backtrack(incoming, target, seeds, true)
-	for _, a := range ws.APIs {
+	for index, a := range apis {
 		if a.Entry == nil {
 			continue
 		}
@@ -106,9 +124,8 @@ func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
 		if _, ok := next[m]; !ok {
 			continue
 		}
-		p := CallerPath{Repo: a.Repo, Method: a.Method, Path: a.Path, Registration: a.Registration, Nodes: []Location{m.loc}, Edges: []CallEdge{}}
-		for m != target {
-			step := next[m]
+		p := CallerPath{apiIndex: index, Repo: a.Repo, Method: a.Method, Path: a.Path, Registration: a.Registration, Nodes: []Location{m.loc}, Edges: []CallEdge{}}
+		add := func(step arc) {
 			e := step.edge
 			e.From = len(p.Nodes) - 1
 			e.To = -1
@@ -118,14 +135,24 @@ func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
 			}
 			p.Candidate = p.Candidate || e.Candidate
 			p.Edges = append(p.Edges, e)
+		}
+		for m != target {
+			step := next[m]
+			add(step)
 			if step.edge.RPC != "" && step.edge.RPC == out.RPC {
 				break
 			}
 			m = step.to
 		}
+		for _, step := range tail {
+			add(step)
+		}
+		p.Access = access
+		if access != nil {
+			p.Candidate = p.Candidate || access.Candidate
+		}
 		out.Matches = append(out.Matches, p)
 	}
-	return out, nil
 }
 
 // The first visit gives a shortest witness, including for cyclic graphs.

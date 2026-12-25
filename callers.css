@@ -84,3 +84,16 @@
   display: block;
   font-weight: 400;
 }
+#callers form {
+  flex-wrap: wrap;
+}
+#callers form input {
+  flex: 1 1 135px;
+  min-width: 0;
+}
+#callers form select {
+  width: auto;
+}
+#callers form [hidden] {
+  display: none;
+}

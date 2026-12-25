@@ -13,6 +13,7 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	references                []columnRef
 	Path                      []string
 	Tables                    []string
 	Count                     bool
@@ -21,6 +22,7 @@ type DatabaseQuery struct {
 	Rules                     []string
 	Evidence                  []Location
 }
+type columnRef struct{ name, role string }
 type QuerySection struct {
 	Title string
 	Lines []string
@@ -373,6 +375,11 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	}
 	if order != "" {
 		q.Order = orderText(order)
+		for _, part := range strings.Split(order, ",") {
+			if fields := strings.Fields(part); len(fields) > 0 {
+				q.references = append(q.references, columnRef{fields[0], "排序"})
+			}
+		}
 		if values[orderKey] == nil {
 			q.Order = "默认" + q.Order
 			q.evidence(m, assignments[orderKey], "默认排序")
@@ -414,11 +421,17 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	if explicit := values[projectionKey]; explicit != nil {
 		if cols := lit(explicit); cols != "" {
 			q.Columns = strings.Split(cols, ",")
+			for _, name := range q.Columns {
+				q.references = append(q.references, columnRef{name, "读取列"})
+			}
 		}
 		return q
 	}
 	if cols := lit(assignments[projectionKey]); cols != "" {
 		q.Columns = strings.Split(cols, ",")
+		for _, name := range q.Columns {
+			q.references = append(q.references, columnRef{name, "读取列"})
+		}
 		return q
 	}
 	if projectionKey == "" || assignments[projectionKey] == nil || !refersToType(m.src.unit, assignments[projectionKey], rowType, 0) {
@@ -448,6 +461,7 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 					}
 					col := strings.Split(reflect.StructTag(lit(field.Tag)).Get("db"), ",")[0]
 					if col != "" && col != "-" {
+						q.references = append(q.references, columnRef{col, "读取列"})
 						q.Columns = append(q.Columns, fieldText(APIField{Name: col, Comment: strings.TrimSpace(field.Comment.Text())}))
 					}
 				}
@@ -569,6 +583,7 @@ func (q *DatabaseQuery) addConditions(b *flowBuilder, id int, model *unit) {
 			if gate := guards[normField(column)]; gate != "" {
 				rule += "（" + gate + "）"
 			}
+			q.references = append(q.references, columnRef{column, "筛选"})
 			q.Filters = append(q.Filters, label+" · "+rule)
 			q.evidence(helper, helper.decl, "比较条件")
 		}

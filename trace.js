@@ -80,7 +80,7 @@ function databaseReport(db) {
       ? `<details><summary>${title} · ${values.length}</summary><ul>${values.map((v) => `<li>${esc(v)}</li>`).join("")}</ul></details>`
       : "";
   return `<div class="dbReport">
-   <strong>${esc(db.Tables.join("、"))}</strong>
+   ${db.Tables.map((name, i) => `<button data-db-reverse="${i}">按表反查 API · ${esc(name)}</button>`).join("")}
    ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
    ${db.Order ? `<p><b>排序</b> ${esc(db.Order)}</p>` : ""}
    ${db.Pagination ? `<p><b>分页</b> ${esc(db.Pagination)}</p>` : ""}
@@ -326,6 +326,11 @@ function render(g) {
          <small>${links.length ? "接下来" : "当前路径结束"}</small>
          ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
             );
+            for (const btn of panel.querySelectorAll("[data-db-reverse]"))
+              btn.onclick = () =>
+                openCallers({
+                  table: item.Database.Tables[+btn.dataset.dbReverse],
+                });
             const opener = panel.querySelector("[data-open-stage]");
             if (opener)
               opener.onclick = () => {
