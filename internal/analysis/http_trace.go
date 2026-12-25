@@ -125,26 +125,30 @@ func (b *flowBuilder) resolveHTTP() {
 		return
 	}
 	if live := h.r.config.live; live != nil {
+		live.summary.Requests = nil
 		if live.profile.Discovery != nil {
 			b.discoverApps(live, h.config)
 		}
-		paths, hosts := observedPaths(b, h.config, live.snapshot.docs)
-		live.err = live.gateway(paths, hosts)
+		paths, hosts, wanted := observedPaths(b, h.config, live.snapshot.docs)
+		live.err = live.gateway(paths, hosts, wanted...)
 		if live.err != nil {
 			return
 		}
 	}
 	for site, r := range b.resources {
-		if r.System == "HTTP" && r.Key != "" {
+		if r.System == "HTTP" {
 			ev := h.route(b.methods[site.id].src, r)
 			target := ""
 			if ev != nil {
 				target = ev.Service
 			}
-			match := *h.lookup(r.Operation, r.Key, target)
+			match := HTTPResolution{Note: "运行时地址未确定"}
+			if r.Key != "" && (ev == nil || ev.Status != "网关已观测（仅主机）") {
+				match = *h.lookup(r.Operation, r.Key, target)
+			}
 			match.Route = ev
 			if ev != nil {
-				if ev.Status == "网关多目标" || ev.Status == "配置冲突" || ev.Status == "仅其他主机命中" {
+				if ev.Status == "网关已观测（仅主机）" || ev.Status == "网关多目标" || ev.Status == "配置冲突" || ev.Status == "仅其他主机命中" {
 					match = HTTPResolution{Route: ev, Note: "目标未核实，未关联数据库"}
 				}
 				if target != "" && match.Handler != "" {
@@ -157,7 +161,40 @@ func (b *flowBuilder) resolveHTTP() {
 				match.Note += " · 基址配置项 " + r.BaseKey
 			}
 			r.HTTP = &match
+			if live := h.r.config.live; live != nil {
+				req := RequestEvidence{Module: h.config.scope(b.methods[site.id].src).module.Name, Method: r.Operation, Host: r.Host, Path: r.Key, Config: r.BaseKey, Site: r.Site, Status: "缺少网关主机依据"}
+				switch {
+				case r.Dynamic:
+					req.Status = "运行时地址未确定"
+				case ev != nil:
+					req.Gateway = ev.Gateway
+					req.Hours = ev.Hours
+					if ev.Path != "" {
+						req.Path = ev.Path
+					}
+					req.Status = ev.Status
+					req.Host = ev.Host
+					req.Hits = ev.Hits
+					req.Service = ev.Service
+				case r.Host != "":
+					req.Status = "源码指定主机，未查内部网关"
+				case r.BaseKey != "":
+					req.Status = "未解析配置项"
+				}
+				live.summary.Requests = append(live.summary.Requests, req)
+			}
 		}
+	}
+	if live := h.r.config.live; live != nil {
+		slices.SortFunc(live.summary.Requests, func(a, b RequestEvidence) int {
+			if a.Module != b.Module {
+				return strings.Compare(a.Module, b.Module)
+			}
+			if a.Site.Path != b.Site.Path {
+				return strings.Compare(a.Site.Path, b.Site.Path)
+			}
+			return a.Site.Line - b.Site.Line
+		})
 	}
 	for _, key := range h.missing {
 		if !slices.Contains(b.graph.MissingModules, key) {

@@ -231,7 +231,7 @@ func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
 	mods := run.modules(b.graph, b.methods, cfg)
 	keys := map[string][]string{}
 	for site, r := range b.resources {
-		if r.System == "HTTP" && r.BaseKey != "" && r.Key != "" {
+		if r.System == "HTTP" && r.BaseKey != "" && (r.Key != "" || r.endpoint) {
 			name := cfg.scope(b.methods[site.id].src).module.Name
 			keys[name] = append(keys[name], r.BaseKey)
 		}
@@ -278,7 +278,9 @@ func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
 		m := run.summary.Mappings[res.name]
 		if res.err != nil {
 			m.Issue = "Apollo · " + res.err.Error()
-			continue
+			if len(res.doc.values) == 0 {
+				continue
+			}
 		}
 		res.doc.source = m.Application + " · " + res.doc.source
 		run.summary.Releases[res.name] = res.doc.source
@@ -286,16 +288,24 @@ func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
 	}
 }
 
-func observedPaths(b *flowBuilder, cfg *redisConfigs, docs []configDoc) (paths, hosts []string) {
+func observedPaths(b *flowBuilder, cfg *redisConfigs, docs []configDoc) (paths, hosts []string, wanted []gatewayRoute) {
 	for site, r := range b.resources {
-		if r.System != "HTTP" || r.Key == "" {
+		if r.System != "HTTP" || r.Key == "" && !r.endpoint {
 			continue
 		}
 		name := cfg.scope(b.methods[site.id].src).module.Name
 		for _, doc := range docs {
 			if doc.module == name && doc.values[r.BaseKey] != "" {
 				u, _ := url.Parse(doc.values[r.BaseKey])
-				paths = append(paths, u.EscapedPath()+r.Key)
+				route := u.EscapedPath() + r.Key
+				if route == "" {
+					route = "/"
+				}
+				if !logPath.MatchString(route) {
+					continue
+				}
+				wanted = append(wanted, gatewayRoute{Host: strings.ToLower(u.Host), Path: route, Method: r.Operation})
+				paths = append(paths, route)
 				hosts = append(hosts, strings.ToLower(u.Host))
 			}
 		}

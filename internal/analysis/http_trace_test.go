@@ -136,3 +136,64 @@ func TestHTTPConfiguredFallback(t *testing.T) {
 	}
 	t.Fatal("missing configured PHP to Go trace")
 }
+
+func TestHTTPTransportBindings(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	writeFixture(t, a, map[string]string{"go.mod": "module demo.org/front\nrequire demo.org/transport v1.0.0", ".git/config": "", "main.go": `package front
+ import("demo.org/transport";"fmt";"net/http";"net/url")
+ func mount(r Router){r.POST("/start",Start)}
+ func address(base,path string)string{return fmt.Sprintf("%s/%s",base,path)}
+ func Start(){
+ base,ok:=cfg["orders.url"]
+ transport.Send(address(base,transport.Path)+"?token=secret")
+ transport.Send(cfg["full.url"])
+ transport.Send("https://host.test/"+runtimeID)
+ http.NewRequest("GET","https://unused.test/no",nil)
+ u,_:=url.Parse("https://static.test/check")
+ u.RawQuery="token=secret"
+ http.DefaultClient.Get(u.String())
+ cache.Get("/ignore")
+ }`})
+	writeFixture(t, b, map[string]string{"go.mod": "module demo.org/transport", ".git/config": "", "http.go": `package transport
+ import "net/http"
+ const Path="search"
+ func Send(endpoint string){send(http.MethodPost,endpoint)}
+ func send(verb,url string){
+ req,_:=http.NewRequestWithContext(ctx,verb,url,nil)
+ http.DefaultClient.Do(req)
+ }`})
+	g := traceHTTP(t, a, b)
+	found := map[string]bool{}
+	for _, n := range g.Flow.Nodes {
+		if r := n.Resource; r != nil && r.System == "HTTP" {
+			found[r.Operation+" "+r.BaseKey+r.Host+r.Key] = r.Dynamic
+		}
+	}
+	if len(found) != 4 || !found["POST "] {
+		t.Fatal(found)
+	}
+	for _, v := range []string{"POST orders.url/search", "POST full.url", "GET static.test/check"} {
+		if dynamic, ok := found[v]; !ok || dynamic {
+			t.Fatal(v, found)
+		}
+	}
+}
+
+func TestClientOrigin(t *testing.T) {
+	a := t.TempDir()
+	writeFixture(t, a, map[string]string{"go.mod": "module demo.org/front", ".git/config": "", "request.go": `package front
+ const host="https://example.test"
+ type Worker struct{client *Client}
+ func New()*Worker{w:=&Worker{};w.client=NewClient().SetBaseURL(host);return w}
+ func mount(r Router){r.POST("/start",Start)}
+ func Start(){w:=New();w.Send()}
+ func (w *Worker) makeRequest()(*Request,error){r:=w.client.R();return r,nil}
+ func (w *Worker) Send(){r,err:=w.makeRequest();r.SetQueryParam("token",secret).Get("/orders")}
+ `})
+	for _, n := range traceHTTP(t, a).Flow.Nodes {
+		if r := n.Resource; r != nil && r.Host == "example.test" && r.Key == "/orders" {
+			return
+		}
+	}
+	t.Fatal("missing request host")
+}

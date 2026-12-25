@@ -133,13 +133,23 @@ function databaseReport(db, reverse = true) {
    )}
    </div>`;
 }
-function mappingDialog(live, nodes) {
-  const rows = Object.entries(live.Mappings);
+function mappingDialog(live) {
+  const rows = Object.entries(live.Mappings || {});
+  const requests = live.Requests || [];
   const dialog = document.createElement("dialog");
   dialog.className = "mappingDialog";
   dialog.setAttribute("aria-label", "服务映射");
   dialog.innerHTML = `<form method="dialog"><strong>服务映射 · ${rows.length}</strong><button>关闭</button></form>
-    <p>${esc(live.Environment)} · ${esc(new Date(live.ObservedAt).toLocaleString())} · 网关近 ${live.Hours} 小时</p>
+    <p>${esc(live.Environment)} · ${esc(new Date(live.ObservedAt).toLocaleString())} · 主网关近 ${live.Hours} 小时</p>
+    <h3>HTTP 路由 · ${requests.length} 个调用位置 · ${live.Paths} 条网关查询路径</h3>
+    ${live.GatewayWarning ? `<p>${esc(live.GatewayWarning)}</p>` : ""}
+    ${!requests.length ? "<p>当前调用链未识别到 HTTP 发送点</p>" : ""}
+    ${requests.map(r => `<article>
+      <b>${esc(r.Method)} ${esc(r.Host + r.Path || r.Config || "动态地址")}</b>
+      <div>${esc([r.Status, r.Service, r.Gateway, r.Hits ? "近 " + r.Hours + " 小时 · " + r.Hits + " 次" : ""].filter(Boolean).join(" · "))}</div>
+      <small>${esc([r.Module, r.Config, r.Site.Path + " L" + r.Site.Line].filter(Boolean).join(" · "))}</small>
+    </article>`).join("")}
+    <h3>服务映射</h3>
     ${rows.map(([name, m]) => `<article>
       <b>${esc(name)}</b><span>${m.Local ? "工作区源码" : live.Versions[name] ? "部署源码" : "依赖源码"}</span>
       <div>Kubernetes　${esc([m.Namespace,m.Workload].filter(Boolean).join("/") || "未匹配")} ${esc(m.Revision)}</div>
@@ -147,8 +157,7 @@ function mappingDialog(live, nodes) {
       <small>${esc([m.Source, ...(m.Keys || [])].filter(Boolean).join(" · "))}</small>
       ${m.Issue ? `<p>待核实 · ${esc(m.Issue)}</p>` : ""}
     </article>`).join("")}
-    <h3>HTTP 路由 · ${nodes.length} 个调用位置</h3>
-    ${nodes.map((n) => `<article><b>${esc(n.Text)}</b><div>${esc(n.HTTP.Note)}</div></article>`).join("")}`;
+`;
   layer.append(dialog);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   dialog.showModal();
@@ -157,10 +166,10 @@ function render(g, entry) {
   const liveInfo = g.Live;
   const mappingCount = Object.keys(liveInfo?.Mappings || {}).length;
   const liveTitle = liveInfo
-    ? [liveInfo.Environment, liveInfo.ObservedAt, ...Object.entries(liveInfo.Versions).map(([m,v]) => m + "@" + v + " · " + (liveInfo.Releases[m] || "应用待核实")), "网关近 " + liveInfo.Hours + " 小时 · " + liveInfo.Paths + " 条路径 · " + liveInfo.Routes + " 条记录"].join("\n")
+    ? [liveInfo.Environment, liveInfo.ObservedAt, ...Object.entries(liveInfo.Versions).map(([m,v]) => m + "@" + v + " · " + (liveInfo.Releases[m] || "应用待核实")), "主网关近 " + liveInfo.Hours + " 小时 · " + liveInfo.Paths + " 条路径 · " + liveInfo.Routes + " 条记录"].join("\n")
     : "按 default 配置从源码发现服务，查询 Kubernetes、Apollo 和网关聚合日志，按需下载部署与依赖源码";
-  const httpNodes = g.ServiceFlow?.Nodes.filter((n) => n.HTTP) || [];
-  const observed = httpNodes.filter((n) => n.HTTP.Route?.Hits > 0).length;
+  const httpNodes = liveInfo ? (liveInfo.Requests || []) : g.ServiceFlow?.Nodes.filter((n) => n.HTTP) || [];
+  const observed = httpNodes.filter((n) => (n.Hits ?? n.HTTP?.Route?.Hits) > 0).length;
   const missing = g.MissingModules || [],
     downloads = g.Downloads || [];
   const failed = downloads.filter((d) => d.Error);
@@ -342,9 +351,9 @@ function render(g, entry) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}${mappingCount ? `<button data-mappings>服务映射 · ${mappingCount}</button>` : ""}<button data-live title="${esc(liveTitle)}">${liveInfo ? "刷新 · " + esc(liveInfo.Environment) : "实时追踪"}</button><button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${liveInfo ? "退出实时" : routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}${liveInfo ? `<button data-mappings>服务映射 · ${mappingCount}</button>` : ""}<button data-live title="${esc(liveTitle)}">${liveInfo ? "刷新 · " + esc(liveInfo.Environment) : "实时追踪"}</button><button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${liveInfo ? "退出实时" : routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
- <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">${liveInfo ? "网关近 " + liveInfo.Hours + "h · " + esc(new Date(liveInfo.ObservedAt).toLocaleTimeString()) : "静态推断 · 随索引刷新"}</small></div><div id="steps"></div></div>
+ <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">${liveInfo ? "主网关近 " + liveInfo.Hours + "h · " + esc(new Date(liveInfo.ObservedAt).toLocaleTimeString()) : "静态推断 · 随索引刷新"}</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
   function menu() {
     const term = q("input").value.trim().toLowerCase();
@@ -587,7 +596,7 @@ function render(g, entry) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
-    if ("mappings" in d) return mappingDialog(liveInfo, httpNodes);
+    if ("mappings" in d) return mappingDialog(liveInfo);
     if ("live" in d) {
       live = true;
       routeFile = "";

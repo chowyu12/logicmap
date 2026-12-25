@@ -116,6 +116,12 @@ func (s redisScope) resolve(e ast.Expr) (redisScope, ast.Expr) {
 				case *ast.FuncLit:
 					return a.End() >= e.Pos()
 				case *ast.AssignStmt:
+					if s.state != nil && s.state.http && a.End() < e.Pos() && len(a.Lhs) == 2 && len(a.Rhs) == 1 && ident(a.Lhs[0]) == x.Name {
+						switch a.Rhs[0].(type) {
+						case *ast.IndexExpr, *ast.CallExpr:
+							local = a.Rhs[0]
+						}
+					}
 					if a.End() < e.Pos() && len(a.Lhs) == len(a.Rhs) {
 						for i, l := range a.Lhs {
 							if id, ok := l.(*ast.Ident); ok && id.Name == x.Name {

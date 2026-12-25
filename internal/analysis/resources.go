@@ -11,6 +11,8 @@ import (
 // Resource is a source-backed client boundary. Key is an expression if its
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
+	Host                        string `json:",omitempty"`
+	endpoint                    bool
 	BaseKey                     string          `json:",omitempty"`
 	HTTP                        *HTTPResolution `json:",omitempty"`
 	Conditional                 bool            `json:",omitempty"`
@@ -28,7 +30,14 @@ func (r Resource) summary() string {
 		return action + " · " + strings.TrimPrefix(r.Key, "&")
 	}
 	if r.System == "HTTP" {
-		return strings.TrimSpace("请求外部 HTTP 服务 · " + r.Operation + " " + r.Key)
+		address := r.Key
+		if address == "" {
+			address = r.BaseKey
+		}
+		if address == "" {
+			address = "运行时地址未确定"
+		}
+		return strings.TrimSpace("请求外部 HTTP 服务 · " + r.Operation + " " + address)
 	}
 	if action == "" {
 		action = r.Operation
@@ -139,21 +148,6 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 			}
 		}
 		return r
-	case "Get", "Post", "PostForm":
-		if strings.TrimSpace(origin) == "net/http" || strings.Contains(origin, "/httprequest") {
-			r.System = "HTTP"
-			r.Operation = strings.ToUpper(name)
-			if name == "PostForm" {
-				r.Operation = "POST"
-			}
-
-			if len(c.Args) > 0 && m.src.imports[ident(sel.X)] == "net/http" {
-				scope := redisScope{m: m, r: b.resolver}
-				r.Key = httpPath(scope, c.Args[0], 0)
-				r.BaseKey = httpBaseKey(scope, c.Args[0])
-			}
-			return r
-		}
 	}
 	if !strings.Contains(receiver, "redis") && !strings.Contains(origin, "redis") {
 		return nil
@@ -254,6 +248,7 @@ func queryFromSQL(s string, batch bool) *DatabaseQuery {
 
 func (b *flowBuilder) discoverResources(mark func(int)) {
 	b.resources = map[dbSite]*Resource{}
+	b.discoverHTTP(mark)
 	cache := map[*unit]*dbBindings{}
 	for i, m := range b.methods {
 		if strings.HasSuffix(m.src.path, ".pb.go") {
@@ -262,11 +257,6 @@ func (b *flowBuilder) discoverResources(mark func(int)) {
 		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
 				r := b.clientAt(i, c)
-				if r == nil || r.System == "HTTP" && r.Key == "" {
-					if wrapped := b.httpWrapper(i, c); wrapped != nil {
-						r = wrapped
-					}
-				}
 				if r != nil {
 					b.resources[dbSite{i, c.Lparen}] = r
 					mark(i)

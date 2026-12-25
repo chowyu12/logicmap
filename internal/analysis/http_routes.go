@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/module"
@@ -22,10 +23,14 @@ type routeSnapshot struct {
 	docs        []configDoc
 }
 type gatewayRoute struct {
+	Gateway                     string
+	Hours                       int
 	Method, Host, Path, Service string
 	Hits                        int
 }
 type RouteEvidence struct {
+	Gateway, Path                                          string
+	Hours                                                  int
 	Environment, ObservedAt, Source, Host, Service, Status string
 	Hits                                                   int
 }
@@ -80,7 +85,7 @@ func readRoutes(file string) (*routeSnapshot, error) {
 // Match a gateway on the configured authority and exact effective path.
 // Multiple upstreams are ambiguous even if one has more hits.
 func (h *httpIndex) route(f *source, r *Resource) *RouteEvidence {
-	if r.BaseKey == "" || h.config == nil {
+	if r.Dynamic || r.BaseKey == "" || h.config == nil {
 		return nil
 	}
 	s := h.r.config.routes
@@ -118,9 +123,20 @@ func (h *httpIndex) route(f *source, r *Resource) *RouteEvidence {
 		return ev
 	}
 	ev.Host = strings.ToLower(u.Host)
+	route := u.EscapedPath() + r.Key
+	if route == "" {
+		route = "/"
+	}
+	if r.endpoint {
+		r.Key = route
+	}
+	ev.Path = route
 	ev.Status = "仅配置"
+	if h.r.config.live != nil && logPath.MatchString(route) && slices.ContainsFunc(s.docs, func(d configDoc) bool { return d.module == h.config.scope(f).module.Name && d.values[r.BaseKey] != "" }) {
+		ev.Status = "网关窗口内未命中"
+	}
 	for _, g := range s.Routes {
-		if g.Method != r.Operation || g.Path != u.EscapedPath()+r.Key {
+		if g.Method != r.Operation || g.Path != route {
 			continue
 		}
 		if !strings.EqualFold(g.Host, ev.Host) {
@@ -135,12 +151,18 @@ func (h *httpIndex) route(f *source, r *Resource) *RouteEvidence {
 			ev.Hits = 0
 			return ev
 		}
+		ev.Gateway = g.Gateway
+		ev.Hours = g.Hours
 		ev.Service = g.Service
 		ev.Hits += g.Hits
 		ev.Status = "网关路由"
 		if ev.Hits > 0 {
 			ev.Status = "网关已观测"
 		}
+	}
+	if ev.Hits > 0 && strings.EqualFold(ev.Service, ev.Host) {
+		ev.Service = ""
+		ev.Status = "网关已观测（仅主机）"
 	}
 	return ev
 }

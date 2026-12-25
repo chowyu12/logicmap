@@ -41,6 +41,7 @@ func (idx *redisIndex) arguments(a arc) []ast.Expr {
 }
 
 type keyEval struct {
+	http           bool
 	configs        *redisConfigs
 	refs           []ConfigRef
 	field          string

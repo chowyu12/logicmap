@@ -402,6 +402,10 @@ func (c *redisConfigs) lookup(f *source, field, item string) (ConfigRef, string)
 // conflicting records are different from absence and must not use it.
 func (s redisScope) configuration(field, item string) (keyPattern, bool) {
 	unknown := keyPattern{"", ""}
+	if s.state.http && baseKeyName.MatchString(item) {
+		s.state.config = item
+		return keyPattern{baseMarker + item + "\x00"}, true
+	}
 	if s.state.configs == nil {
 		return unknown, false
 	}

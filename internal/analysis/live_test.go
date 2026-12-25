@@ -79,3 +79,21 @@ func TestLiveReleaseAndGateway(t *testing.T) {
 		t.Fatal("mixed data sources")
 	}
 }
+
+func TestGatewayFallback(t *testing.T) {
+	first := testProvider(t, `{"data":{"rows":[{"host":"a.test","path":"/same","method":"GET","service":"orders","hits":2}]}}`)
+	second := testProvider(t, `{"data":{"rows":[{"host":"b.test","path":"/same","method":"GET","service":"b.test","hits":3}]}}`)
+	second.Name = "secondary"
+	second.Hours = 1
+	run := liveRun{profile: liveProfile{Gateway: first, GatewayFallback: &second, Hours: 24}, summary: &LiveSummary{}, snapshot: &routeSnapshot{}}
+	query := func() error {
+		return run.gateway([]string{"/same"}, []string{"a.test", "b.test"}, gatewayRoute{Host: "b.test", Path: "/same", Method: "GET"})
+	}
+	if err := query(); err != nil || run.summary.Routes != 2 || run.snapshot.Routes[1].Gateway != "secondary" || run.snapshot.Routes[1].Hours != 1 {
+		t.Fatal(err, run.summary)
+	}
+	second.Command = nil
+	if err := query(); err != nil || run.summary.Routes != 1 || run.summary.GatewayWarning == "" {
+		t.Fatal(err, run.summary)
+	}
+}

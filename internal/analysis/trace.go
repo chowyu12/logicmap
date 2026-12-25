@@ -376,6 +376,20 @@ func (r *resolver) infer(f *source, e ast.Expr, vars env, depth int) []named {
 	if depth > 16 {
 		return nil
 	}
+	if index, ok := e.(*ast.IndexExpr); ok {
+		if field, ok := index.X.(*ast.SelectorExpr); ok {
+			var elems []named
+			for _, base := range r.infer(f, field.X, vars, depth+1) {
+				t := base.pkg.fields[base.name][field.Sel.Name]
+				if mt, ok := t.expr.(*ast.MapType); ok {
+					elems = append(elems, r.types(t.file, mt.Value, 0)...)
+				}
+			}
+			if len(elems) > 0 {
+				return elems
+			}
+		}
+	}
 	switch v := bare(e).(type) {
 	case *ast.Ident:
 		if values, ok := vars[v.Name]; ok {

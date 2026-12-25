@@ -23,6 +23,8 @@ import (
 // Commands come exclusively from a private user profile, never a workspace,
 // an imported snapshot or an API response. All provider errors are sanitized.
 type liveQuery struct {
+	Name    string
+	Hours   int
 	Command []string
 	Rows    string
 	Limit   int
@@ -35,12 +37,22 @@ type liveService struct {
 }
 type liveProfile struct {
 	Discovery           *discoveryRules
+	GatewayFallback     *liveQuery
 	Environment         string
 	Kubernetes, Gateway liveQuery
 	Services            []liveService
 	Hours               int
 }
+type RequestEvidence struct {
+	Gateway                                             string
+	Hours                                               int
+	Module, Method, Host, Path, Config, Status, Service string
+	Site                                                Location
+	Hits                                                int
+}
 type LiveSummary struct {
+	GatewayWarning          string                     `json:",omitempty"`
+	Requests                []RequestEvidence          `json:",omitempty"`
 	Mappings                map[string]*ServiceMapping `json:",omitempty"`
 	Environment, ObservedAt string
 	Hours, Paths, Routes    int
@@ -250,13 +262,18 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 	} else if profileName.MatchString(r.ReleaseKey) {
 		d.source += " · 发布 " + r.ReleaseKey
 	}
+	var invalid []string
 	for _, k := range s.Keys {
 		v := values[k]
 		u, err := url.Parse(v)
 		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || strings.ContainsAny(u.Host, "$*{}") {
-			return d, fmt.Errorf("基址 %s 缺失或不可用", k)
+			invalid = append(invalid, k)
+			continue
 		}
 		d.values[k] = v
+	}
+	if len(invalid) > 0 {
+		return d, fmt.Errorf("基址 %s 缺失或不可用", strings.Join(invalid, ", "))
 	}
 	return d, nil
 }
@@ -324,9 +341,10 @@ func startLive(name string) (*liveRun, error) {
 var logHost = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,255}$`)
 var logPath = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,400}$`)
 
-func (run *liveRun) gateway(paths, hosts []string) error {
+func (run *liveRun) gateway(paths, hosts []string, wanted ...gatewayRoute) error {
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
+	run.summary.GatewayWarning = ""
 	run.summary.Paths = len(paths)
 	run.snapshot.Routes = nil
 	run.summary.Routes = 0
@@ -338,6 +356,39 @@ func (run *liveRun) gateway(paths, hosts []string) error {
 	}
 	slices.Sort(hosts)
 	hosts = slices.Compact(hosts)
+	if err := run.queryGateway(run.profile.Gateway, paths, hosts); err != nil {
+		return err
+	}
+	run.summary.Routes = len(run.snapshot.Routes)
+	if q := run.profile.GatewayFallback; q != nil {
+		var missing, domains []string
+		for _, w := range wanted {
+			if !slices.ContainsFunc(run.snapshot.Routes, func(g gatewayRoute) bool {
+				return strings.EqualFold(g.Host, w.Host) && g.Path == w.Path && g.Method == w.Method
+			}) {
+				missing = append(missing, w.Path)
+				domains = append(domains, w.Host)
+			}
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			slices.Sort(domains)
+			if err := run.queryGateway(*q, slices.Compact(missing), slices.Compact(domains)); err != nil {
+				run.summary.GatewayWarning = "补充网关查询失败 · " + err.Error()
+			}
+		}
+	}
+	run.summary.Routes = len(run.snapshot.Routes)
+	return nil
+}
+func (run *liveRun) queryGateway(q liveQuery, paths, hosts []string) error {
+	hours := q.Hours
+	if hours == 0 {
+		hours = run.profile.Hours
+	}
+	if hours < 1 || hours > 168 {
+		return errors.New("网关时间窗口无效")
+	}
 	var hostList, terms []string
 	for _, host := range hosts {
 		if !logHost.MatchString(host) {
@@ -358,20 +409,26 @@ func (run *liveRun) gateway(paths, hosts []string) error {
 		Hits                        json.Number
 	}
 	to := run.now.Unix()
-	err := run.profile.Gateway.read(context.Background(), &rows, "{{hosts}}", strings.Join(hostList, ","), "{{hostTerms}}", strings.Join(terms, " or "), "{{paths}}", strings.Join(list, ","), "{{from}}", strconv.FormatInt(to-int64(run.profile.Hours)*3600, 10), "{{to}}", strconv.FormatInt(to, 10))
+	err := q.read(context.Background(), &rows, "{{hosts}}", strings.Join(hostList, ","), "{{hostTerms}}", strings.Join(terms, " or "), "{{paths}}", strings.Join(list, ","), "{{from}}", strconv.FormatInt(to-int64(hours)*3600, 10), "{{to}}", strconv.FormatInt(to, 10))
 	if err != nil {
 		return fmt.Errorf("网关日志 · %w", err)
 	}
-	if limit := run.profile.Gateway.Limit; limit > 0 && len(rows) >= limit {
+	if limit := q.Limit; limit > 0 && len(rows) >= limit {
 		return errors.New("网关聚合结果可能被截断，请缩小范围")
 	}
+	var accepted []gatewayRoute
 	for _, r := range rows {
 		hits, err := r.Hits.Int64()
 		if err != nil || hits <= 0 || !slices.Contains(hosts, strings.ToLower(r.Host)) || r.Method == "" || r.Service == "" || !slices.Contains(paths, r.Path) || strings.ContainsAny(r.Host+r.Service, "/@?# \n\r") {
 			return errors.New("网关聚合字段无效或返回了范围外路径")
 		}
-		run.snapshot.Routes = append(run.snapshot.Routes, gatewayRoute{Method: r.Method, Host: r.Host, Path: r.Path, Service: r.Service, Hits: int(hits)})
+		if slices.ContainsFunc(run.snapshot.Routes, func(g gatewayRoute) bool {
+			return strings.EqualFold(g.Host, r.Host) && g.Path == r.Path && g.Method == r.Method
+		}) {
+			continue
+		}
+		accepted = append(accepted, gatewayRoute{Gateway: q.Name, Hours: hours, Method: r.Method, Host: r.Host, Path: r.Path, Service: r.Service, Hits: int(hits)})
 	}
-	run.summary.Routes = len(rows)
+	run.snapshot.Routes = append(run.snapshot.Routes, accepted...)
 	return nil
 }
