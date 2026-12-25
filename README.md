@@ -8,7 +8,7 @@ LogicMap 默认从 HTTP 方法和路径出发，定位 Go 入口函数，沿普�
 | --- | --- | --- |
 | 这个接口在哪里注册，接收哪些字段？ | `api show POST /orders` | API 目录 → API 详情 |
 | 哪些仓库引用了这个包？ | `workspace` | 仓库依赖 → 展开导入路径 |
-| 这个请求最终由哪个服务处理？ | `api trace POST /orders -rpc '*'` | API 详情 → 追踪调用链 → gRPC |
+| 这个请求最终由哪个服务处理？ | `api trace POST /路径 -rpc '*'` | API 详情 → 追踪调用链 → gRPC |
 | 这个条件成立后会走哪条分支？ | `analyze -func 函数名` | 函数图 → 节点详情 |
 
 所有分析均在本机完成，无需模型密钥，不编译、运行或上传所选项目，也不下载所选项目的依赖。离线 HTML 支持导入工作区索引和函数分析报告。交互式调用链追踪需要桌面应用。
@@ -24,10 +24,33 @@ go build -trimpath -o bin/logicmap .
 ./bin/logicmap
 ./bin/logicmap api show POST /orders
 ./bin/logicmap api trace POST /orders
-./bin/logicmap analyze sample
 ```
 
-不带参数时，CLI 列出当前目录的 HTTP 接口。[订单示例](examples/http/orders.go) 使用标准库注册 `POST /orders`。通过 `api show` 查看接口定义、注册行、入口函数和响应字段，通过 `api trace` 查看从 `(*API).Submit` 到 `CreateOrder` 的 Go 调用。这个示例不发起 RPC。最后一条命令列出订单示例中的四个函数。
+不带参数时，CLI 列出当前目录的 HTTP 接口。运行 `api show POST /orders`，可以核对示例接口的三个源码位置。
+
+| 证据 | 源码位置 | 说明 |
+| --- | --- | --- |
+| 接口定义 | [orders.api 第 7 行](examples/http/orders.api#L7) | 声明响应类型 `OrderResult`，字段 `result` 为字符串 |
+| 路由注册 | [orders.go 第 14 行](examples/http/orders.go#L14) | 标准库 `ServeMux` 将 `POST /orders` 绑定到 `api.Submit` |
+| 处理函数 | [orders.go 第 17 行](examples/http/orders.go#L17-L20) | `(*API).Submit` 调用 `CreateOrder` 并写入响应 |
+
+`api trace POST /orders` 的输出包含以下片段。
+
+```text
+#0 [0] examples/http/orders.go:17 (*API).Submit
+#1 [0] sample/order.go:23 CreateOrder
+#0 L18 → #1 [go]
+```
+
+第三行表示入口函数在第 18 行调用了节点 `#1`。`?` 标记未能静态定位的调用，例如示例中的 `Services.ValidateUser` 缺少具体实现。这个示例只有普通 Go 调用，使用 `-rpc '*'` 会找不到匹配路径。要验证 HTTP 到 gRPC 的完整链路，请运行[跨仓库测试](#从入口追踪跨仓库调用)。
+
+在桌面端打开 **LogicMap 仓库根目录**，搜索 `POST /orders` 并点击「追踪调用链」。选择「全部调用」即可查看同一条路径。只打开 `sample/` 时，工作区只包含业务函数，HTTP 注册文件位于另一个目录。
+
+### 从接口下钻到函数分支
+
+```sh
+./bin/logicmap analyze sample
+```
 
 ```text
 order.go:23  CreateOrder  (11 节点)
@@ -55,7 +78,7 @@ flowchart TD
     publish --> done["L36 · 返回订单创建成功"]
 ```
 
-上图节选自示例逻辑。要查看完整流程，可在桌面应用中打开 `sample/`，或把下方生成的报告导入浏览器。
+上图节选自示例逻辑。要查看完整流程，可在桌面端切换到「函数」并搜索 `CreateOrder`，或将[函数分析报告](#命令行)导入浏览器。
 
 ## API 目录
 
@@ -101,12 +124,13 @@ flowchart TD
 
 ## 从入口追踪跨仓库调用
 
-以下路径来自 [跨仓库测试用例](internal/analysis/trace_test.go)。入口通过接口调用客户端封装，服务端注册的 `Executor` 接收请求，再调用 `persist`。同一工作区里还有同名的 `Other.Read`，它不会被当成 `Catalog.Read` 的实现。
+以下路径来自 [HTTP 入口测试](internal/analysis/api_test.go)和[三个临时仓库的测试代码](internal/analysis/trace_test.go)。路由组前缀 `/v2` 与相对路径 `/read` 合并为 `POST /v2/read`。入口通过接口调用客户端封装，服务端注册的 `Executor` 接收请求，再调用 `persist`。同一工作区里还有同名的 `Other.Read`，它不会被当成 `Catalog.Read` 的实现。
 
 ```mermaid
 flowchart LR
     subgraph caller["调用方仓库"]
-        A["Entry"] --> B["handler.run"]
+        HTTP["POST /v2/read"] --> A["Entry"]
+        A --> B["handler.run"]
         B -.->|接口候选| C["wrapper.Read"]
     end
     subgraph contract["契约仓库"]
@@ -126,12 +150,12 @@ flowchart LR
 在本仓库运行以下测试即可验证多根目录去重、服务匹配、流式方法、缺失注册和多个候选实现。测试会在临时目录创建独立的 Go 模块，无需启动 gRPC 服务。
 
 ```sh
-go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace' -v
+go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|TestAPICollision' -v
 ```
 
 ### 在自己的项目中追踪
 
-把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端切换到「函数」并搜索入口函数，打开函数图后点击「追踪调用链」。左侧可切换 gRPC 和全部调用，中间查看从入口到所选目标的一条最短静态路径，右侧核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
+把调用方、生成客户端所在模块、服务注册和实现所在仓库加入同一个工作区。在桌面端搜索完整的 HTTP 方法和路径，打开 API 详情并点击「追踪调用链」。如果已经知道入口函数，也可从「函数」进入。左侧可切换 gRPC 和全部调用，中间查看从入口到所选目标的一条最短静态路径，右侧核对客户端、服务描述、注册文件和行号。点击下游方法可继续深入实现，点击「查看函数源码」读取所选函数。
 
 假设网关、生成代码和服务端分别位于三个目录。先用 `workspace` 确认扫描范围，再用相同的目录集合追踪入口。请将下面的目录和函数名替换为项目中的实际值。
 
@@ -148,6 +172,13 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace' -v
 - 默认深度 16，`-depth` 范围 1–64。最多展开 500 个函数，递归和重复调用共用节点。达到边界时检查 `Truncated`。每次追踪重新读取所选目录，入口发生变化后请先刷新索引。
 
 ### 如何核对结果
+
+| API 目录中的现象 | 排查方法 |
+| --- | --- |
+| 用实际请求地址找不到接口 | 先用 `api search` 搜索路径片段，再按列表中的方法和模板查询。例如注册路径为 `/orders/{id}` 时，使用 `api show GET '/orders/{id}'`。 |
+| 同一请求匹配多个仓库 | 从 `api list` 取得 `#N`，将数字传给 `-repo`。保持工作区目录集合不变，以免遗漏下游服务。 |
+| 接口标记为「待确认」 | 用 `api show` 检查注册位置和入口。只有契约定义时，补齐 Go 路由代码。遇到匿名处理函数时，可从「函数」选择已知的下游方法继续追踪。 |
+
 
 | 看到的结果 | 下一步 |
 | --- | --- |
