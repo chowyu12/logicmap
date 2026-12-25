@@ -753,6 +753,11 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		id := b.node(c, kind, q.summary(), next)
 		copyQuery := *q
 		copyQuery.Path = b.callPath()
+		if b.resolver != nil && b.resolver.config.upstream {
+			copyQuery.Rules = slices.Clone(q.Rules)
+			copyQuery.Evidence = slices.Clone(q.Evidence)
+			b.batchGuards(&copyQuery, c)
+		}
 
 		b.Nodes[id-1].Database = &copyQuery
 		b.Nodes[id-1].Service = b.owner()

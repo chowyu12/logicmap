@@ -30,12 +30,14 @@ type liveQuery struct {
 	Limit   int
 }
 type liveService struct {
+	switches                            []string
 	Namespace                           string
 	Module, Workload, Image, TagPattern string
 	Keys                                []string
 	Apollo                              liveQuery
 }
 type liveProfile struct {
+	Upstreams           *liveQuery
 	Discovery           *discoveryRules
 	GatewayFallback     *liveQuery
 	Environment         string
@@ -44,6 +46,7 @@ type liveProfile struct {
 	Hours               int
 }
 type RequestEvidence struct {
+	Implementation                                      *HTTPResolution `json:",omitempty"`
 	Gateway                                             string
 	Hours                                               int
 	Module, Method, Host, Path, Config, Status, Service string
@@ -60,6 +63,7 @@ type LiveSummary struct {
 	Releases                map[string]string
 }
 type liveRun struct {
+	upstreams    map[string]UpstreamEvidence
 	attempted    map[string]bool
 	downloads    []Download
 	clientRounds int
@@ -146,6 +150,7 @@ func (q liveQuery) read(ctx context.Context, rows any, vars ...string) error {
 }
 
 type workload struct {
+	Labels    map[string]string
 	Namespace string
 	Name      string
 	Images    []string
@@ -243,7 +248,7 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 			return d, errors.New("发布配置格式无效")
 		}
 		for _, p := range pairs {
-			if !slices.Contains(s.Keys, p.Key) {
+			if !slices.Contains(s.Keys, p.Key) && !slices.Contains(s.switches, p.Key) {
 				continue
 			}
 			var v string
@@ -261,6 +266,12 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 		d.source += " · 发布 " + r.ReleaseID.String()
 	} else if profileName.MatchString(r.ReleaseKey) {
 		d.source += " · 发布 " + r.ReleaseKey
+	}
+	d.switches = map[string]string{}
+	for _, key := range s.switches {
+		if switchValue(values[key]) {
+			d.switches[key] = values[key]
+		}
 	}
 	var invalid []string
 	for _, k := range s.Keys {
@@ -405,8 +416,8 @@ func (run *liveRun) queryGateway(q liveQuery, paths, hosts []string) error {
 		list = append(list, "'"+p+"'")
 	}
 	var rows []struct {
-		Host, Method, Path, Service string
-		Hits                        json.Number
+		Host, Method, Path, Service, Address, Backend string
+		Hits                                          json.Number
 	}
 	to := run.now.Unix()
 	err := q.read(context.Background(), &rows, "{{hosts}}", strings.Join(hostList, ","), "{{hostTerms}}", strings.Join(terms, " or "), "{{paths}}", strings.Join(list, ","), "{{from}}", strconv.FormatInt(to-int64(hours)*3600, 10), "{{to}}", strconv.FormatInt(to, 10))
@@ -427,7 +438,7 @@ func (run *liveRun) queryGateway(q liveQuery, paths, hosts []string) error {
 		}) {
 			continue
 		}
-		accepted = append(accepted, gatewayRoute{Gateway: q.Name, Hours: hours, Method: r.Method, Host: r.Host, Path: r.Path, Service: r.Service, Hits: int(hits)})
+		accepted = append(accepted, gatewayRoute{Upstream: run.resolveUpstream(r.Address, r.Backend), Gateway: q.Name, Hours: hours, Method: r.Method, Host: r.Host, Path: r.Path, Service: r.Service, Hits: int(hits)})
 	}
 	run.snapshot.Routes = append(run.snapshot.Routes, accepted...)
 	return nil

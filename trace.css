@@ -361,3 +361,7 @@ body:has(#trace:not(:empty)) #project {
 .mappingDialog article span { color: #365ced; margin-left: 12px; font-size: 12px; }
 .mappingDialog small, .mappingDialog p { color: #627799; }
 .mappingDialog article p { color: #a95509; }
+.upstreamReport { margin-top: 8px; padding: 10px 12px; background: #f3f7ff; border-radius: 9px; overflow-wrap: anywhere; }
+.upstreamReport .guard { display:block; color: #92400e; margin-bottom: 6px; }
+.upstreamReport details { margin-top: 6px; padding: 5px 9px; border-radius: 6px; background: white; font-size: 13px; }
+.upstreamReport summary { cursor: pointer; color: #2354c5; }

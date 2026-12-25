@@ -487,3 +487,45 @@ func constructorOrigin(u *unit, typ, field string) string {
 	}
 	return host
 }
+
+// Only bind a switch to a request inside the true branch of a checked
+// lookup on the same config map as the URL. Do not expose arbitrary values.
+func requestSwitch(m *method, pos token.Pos, urlKey string) (key, want string) {
+	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+		stmt, ok := n.(*ast.IfStmt)
+		if !ok || pos < stmt.Body.Pos() || pos > stmt.Body.End() {
+			return true
+		}
+		init, ok := stmt.Init.(*ast.AssignStmt)
+		if !ok || len(init.Lhs) != 2 || len(init.Rhs) != 1 {
+			return true
+		}
+		lookup, ok := init.Rhs[0].(*ast.IndexExpr)
+		if !ok || !baseKeyName.MatchString(lit(lookup.Index)) {
+			return true
+		}
+		cond, ok := stmt.Cond.(*ast.BinaryExpr)
+		if !ok || cond.Op != token.LAND || ident(cond.X) != ident(init.Lhs[1]) {
+			return true
+		}
+		eq, ok := cond.Y.(*ast.BinaryExpr)
+		if !ok || eq.Op != token.EQL || ident(eq.X) != ident(init.Lhs[0]) || !switchValue(lit(eq.Y)) {
+			return true
+		}
+		ast.Inspect(stmt.Body, func(node ast.Node) bool {
+			if item, ok := node.(*ast.IndexExpr); ok && item.Pos() < pos && lit(item.Index) == urlKey && m.src.text(item.X) == m.src.text(lookup.X) {
+				key, want = lit(lookup.Index), lit(eq.Y)
+			}
+			return true
+		})
+		return true
+	})
+	return
+}
+func switchValue(s string) bool {
+	switch s {
+	case "on", "off", "true", "false", "1", "0":
+		return true
+	}
+	return false
+}

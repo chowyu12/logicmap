@@ -513,6 +513,38 @@ logicmap api trace POST /orders -live default -depth 32 -json . | jq '.Live | {P
 - 仅向已配置的网关日志源查询有发布配置依据的主机及确定路径。源码中的固定地址单独显示。可在私有实时配置中增加与 `gateway` 同结构的 `gatewayFallback`，两者可用 `name` 标明来源，`hours` 指定 1–168 小时的窗口，省略则沿用顶层值。
 - 主来源缺少相同主机、方法、路径的记录时才补查，已有命中不重复计数。补查失败保留主结果并显示警告。若上游标识仅回显请求主机，保留流量证据并跳过服务及数据库归属推断。日志聚合次数包含其他调用方的请求。
 
+#### 从网关上游定位 Kubernetes 服务
+
+网关日志只能回显原主机时，可以在网关聚合中增加 `address`（单个上游 IP 和端口）及可选的 `backend`（重写后路径，去掉查询参数），并按两者分组。私有实时配置增加以下数据源，沿用 `discovery.modulePrefix` 和 `tagPattern`。
+
+```json
+{
+  "upstreams": {
+    "command": ["/absolute/path/to/read-service", "{{ip}}", "{{port}}"],
+    "rows": "items"
+  }
+}
+```
+
+只读程序按集群返回候选数组。每行包含 Service、关联工作负载及从发布元数据或构建记录取得的 Go 源码模块路径。以下为一条示例记录。
+
+```json
+{
+  "cluster_ip": "10.0.0.8", "name": "catalog", "namespace": "shop",
+  "ports": [{"port": 80, "protocol": "TCP"}], "selector": {"app":"catalog"},
+  "module": "example.org/apps/store/catalog",
+  "workload": {
+    "namespace": "shop", "name": "catalog-v2", "labels": {"app":"catalog"},
+    "replicas": 2, "updated_replicas": 2, "available_replicas": 2,
+    "images": ["registry.example.org/shop/catalog:build-1234abc"]
+  }
+}
+```
+
+必须精确匹配 ClusterIP、TCP 端口、命名空间和全部选择器，且已完成发布。候选冲突、镜像不唯一或提交不匹配时停止关联源码。开启 `fetchMissing` 后可下载对应提交。只在目标模块内匹配 HTTP 方法及路径，复用外层已确定的直接 gRPC 依赖部署版本。没有转发路径时按原路径匹配，无法排除未记录的重写。
+
+在 App「实时追踪 → 服务映射」展开查询，或用 CLI 的 `-db`、`-flow-html`、`-json` 查看。JSON 证据位于 `Live.Requests[].Implementation`。已识别的同配置映射开关会标出当前分支是否启用。SQL 为静态可达查询，动态分表保留选表表达式。网关总流量不能用于判断单个调用方的分支命中或 SQL 执行次数。
+
 ### 核对部署版本与 HTTP 网关路由
 
 默认沿工作区和 go.mod 分析。调用方引用的客户端版本可能早于服务端部署。App 在调用链顶部点击「导入路由快照」，选择单环境 JSON 或 YAML。「取消部署快照」恢复默认。快照在当前工作区会话内生效，重新打开目录后需重新选择。

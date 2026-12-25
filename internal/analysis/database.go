@@ -350,9 +350,6 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 			})
 		}
 	}
-	if len(q.Tables) != 1 {
-		return nil
-	}
 	q.Count = countSQL && readsCount
 	q.evidence(m, m.decl, "模型查询")
 	caller := b.methods[edge.From]
@@ -367,7 +364,23 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	if call == nil {
 		return nil
 	}
+	b.bindModelTable(q, edge.From, call, m.src.unit, typ, key)
+	if len(q.Tables) != 1 {
+		return nil
+	}
 	q.evidence(caller, call, "调用模型")
+	for _, arg := range call.Args {
+		if _, ok := arg.(*ast.Ident); !ok {
+			continue
+		}
+		_, init := (redisScope{m: caller}).resolve(arg)
+		if helper, ok := init.(*ast.CallExpr); ok {
+			edges := b.calls[edge.From][helper.Lparen]
+			if len(edges) == 1 {
+				q.addConditions(b, edges[0].To, m.src.unit)
+			}
+		}
+	}
 	values := map[string]ast.Expr{}
 	ast.Inspect(call, func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
@@ -854,4 +867,130 @@ func rangeBounds(m *method) bool {
 		return true
 	})
 	return slices.Equal(bounds, []string{"1", "2"})
+}
+
+// Record only collection guards on unambiguous call sites. An empty batch
+// often returns early, while optional work runs inside a positive guard.
+func (b *flowFrame) batchGuards(q *DatabaseQuery, call *ast.CallExpr) {
+	for i, id := range b.stack {
+		m := b.methods[id]
+		pos := call.Lparen
+		if i+1 < len(b.stack) {
+			pos = token.NoPos
+			for _, e := range b.graph.Edges {
+				if e.From == id && e.To == b.stack[i+1] {
+					if pos != token.NoPos {
+						pos = token.NoPos
+						break
+					}
+					pos = e.pos
+				}
+			}
+		}
+		if pos == token.NoPos || m.decl.Body == nil {
+			continue
+		}
+		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+			if n == nil || pos < n.Pos() || pos > n.End() {
+				return false
+			}
+			block, ok := n.(*ast.BlockStmt)
+			if !ok {
+				return true
+			}
+			for _, st := range block.List {
+				guard, ok := st.(*ast.IfStmt)
+				if !ok || guard.Pos() >= pos || guard.Else != nil || guard.Init != nil || len(guard.Body.List) == 0 {
+					continue
+				}
+				cmp, ok := guard.Cond.(*ast.BinaryExpr)
+				if !ok || m.src.text(cmp.Y) != "0" {
+					continue
+				}
+				length, ok := cmp.X.(*ast.CallExpr)
+				if !ok || ident(length.Fun) != "len" || len(length.Args) != 1 || ident(length.Args[0]) == "" {
+					continue
+				}
+				inside := guard.Body.Pos() < pos && pos < guard.Body.End()
+				exit := false
+				switch x := guard.Body.List[len(guard.Body.List)-1].(type) {
+				case *ast.ReturnStmt:
+					exit = true
+				case *ast.BranchStmt:
+					exit = x.Tok == token.CONTINUE
+				}
+				if (inside && cmp.Op == token.GTR) || (guard.End() < pos && exit && (cmp.Op == token.EQL || cmp.Op == token.LEQ)) {
+					rule := "调用条件 · " + m.src.text(length.Args[0]) + " 非空"
+					if !slices.Contains(q.Rules, rule) {
+						q.Rules = append(q.Rules, rule)
+						q.evidence(m, guard.Cond, "调用条件")
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// Prefer the model constructed at this call site over a package default.
+func (b *flowBuilder) bindModelTable(q *DatabaseQuery, id int, call *ast.CallExpr, model *unit, typ, key string) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	caller := b.methods[id]
+	init := sel.X
+	if _, ok := init.(*ast.Ident); ok {
+		_, init = (redisScope{m: caller}).resolve(init)
+	}
+	ctor, ok := init.(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	edges := b.calls[id][ctor.Lparen]
+	if len(edges) != 1 {
+		return
+	}
+	fn := b.methods[edges[0].To]
+	if fn.src.unit != model || fn.decl.Body == nil {
+		return
+	}
+	var tables []string
+	ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		obj, ok := n.(*ast.CompositeLit)
+		if !ok || ident(obj.Type) != typ {
+			return true
+		}
+		for _, item := range obj.Elts {
+			kv, ok := item.(*ast.KeyValueExpr)
+			if !ok || ident(kv.Key) != key {
+				continue
+			}
+			arg := kv.Value
+			if _, ok := arg.(*ast.Ident); ok {
+				scope := (redisScope{m: caller}).child(fn, ctor.Args)
+				_, arg = scope.resolve(arg)
+			}
+			table := strings.Trim(lit(arg), "`")
+			if table == "" {
+				table = "动态表"
+				if field, ok := arg.(*ast.SelectorExpr); ok && arg.Pos() >= ctor.Pos() && arg.End() <= ctor.End() {
+					table += "（按 " + caller.src.text(field) + " 选择）"
+				}
+			}
+			if !slices.Contains(tables, table) {
+				tables = append(tables, table)
+			}
+		}
+		return false
+	})
+	if len(tables) == 0 {
+		return
+	}
+	q.Tables = tables
+	q.Evidence = slices.DeleteFunc(q.Evidence, func(l Location) bool { return l.Name == "模型表名" })
+	q.evidence(caller, ctor, "实际模型构造参数")
 }

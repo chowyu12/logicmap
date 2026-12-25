@@ -45,6 +45,7 @@ type apiIndex struct {
 	schemas             map[contractType][]APIField
 	packages            map[string][]packageDir
 	factories           map[factoryKey][]string
+	contracts           map[factoryKey][]string
 }
 type factoryKey struct {
 	repo      int
@@ -56,7 +57,7 @@ type packageDir struct {
 }
 
 func newAPIIndex() *apiIndex {
-	return &apiIndex{factories: map[factoryKey][]string{}, schemas: map[contractType][]APIField{}, packages: map[string][]packageDir{}}
+	return &apiIndex{contracts: map[factoryKey][]string{}, factories: map[factoryKey][]string{}, schemas: map[contractType][]APIField{}, packages: map[string][]packageDir{}}
 }
 func (idx *apiIndex) finish(w *Workspace) {
 	type key struct {
@@ -64,9 +65,14 @@ func (idx *apiIndex) finish(w *Workspace) {
 		dir, name string
 	}
 	symbols := map[key][]Location{}
+	methods := map[key][]key{}
 	for _, file := range w.Files {
 		for _, s := range file.Symbols {
 			k := key{file.Repo, path.Dir(file.Path), s.Name}
+			if _, member, ok := strings.Cut(s.Name, ")."); ok && len(symbols[k]) == 0 {
+				method := key{file.Repo, k.dir, member}
+				methods[method] = append(methods[method], k)
+			}
 			symbols[k] = append(symbols[k], Location{w.Repositories[file.Repo].Root, file.Repo, file.Path, s.Name, s.Line})
 		}
 	}
@@ -121,6 +127,22 @@ func (idx *apiIndex) finish(w *Workspace) {
 		var locs []Location
 		lookup := func(repo int, dir string) {
 			if a.receiver != "" {
+				// Require the full declared method set in the same package.
+				if contract := idx.contracts[factoryKey{repo, dir, a.receiver}]; len(contract) > 0 {
+					for _, k := range methods[key{repo, dir, a.Handler}] {
+						recv := strings.Trim(strings.TrimSuffix(k.name, "."+a.Handler), "(*)")
+						count := 0
+						for _, name := range contract {
+							if len(symbols[key{repo, dir, "(" + recv + ")." + name}])+len(symbols[key{repo, dir, "(*" + recv + ")." + name}]) == 1 {
+								count++
+							}
+						}
+						if count == len(contract) {
+							locs = append(locs, symbols[k]...)
+						}
+					}
+					return
+				}
 				for _, recv := range []string{"(" + a.receiver + ").", "(*" + a.receiver + ")."} {
 					locs = append(locs, symbols[key{repo, dir, recv + a.Handler}]...)
 				}
@@ -244,6 +266,22 @@ func (idx *apiIndex) goFile(root, repo int, rel, module, pkg string, fs *token.F
 		return lit(e)
 	}
 	for _, d := range f.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.TYPE {
+			for _, spec := range g.Specs {
+				t := spec.(*ast.TypeSpec)
+				if iface, ok := t.Type.(*ast.InterfaceType); ok {
+					var methods []string
+					for _, field := range iface.Methods.List {
+						if len(field.Names) != 1 {
+							methods = nil
+							break
+						}
+						methods = append(methods, field.Names[0].Name)
+					}
+					idx.contracts[factoryKey{repo, dir, t.Name.Name}] = methods
+				}
+			}
+		}
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
 			for _, spec := range g.Specs {
 				if v, ok := spec.(*ast.ValueSpec); ok {
@@ -323,6 +361,9 @@ func (idx *apiIndex) goFile(root, repo int, rel, module, pkg string, fs *token.F
 			if c, ok := e.(*ast.CallExpr); ok && len(c.Args) > 0 {
 				if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Group" {
 					base, part := group(sel.X), str(c.Args[0])
+					if arg, ok := c.Args[0].(*ast.BasicLit); ok && arg.Kind == token.STRING && part == "" {
+						return base
+					}
 					if part == "" || base == dynamicPrefix {
 						return dynamicPrefix
 					}

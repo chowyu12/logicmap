@@ -15,6 +15,7 @@ import (
 )
 
 type TraceOptions struct {
+	upstream          bool
 	LiveProfile       string
 	live              *liveRun
 	HTTPConfig        string

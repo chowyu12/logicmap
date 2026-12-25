@@ -23,6 +23,7 @@ type ConfigRef struct {
 	Item, Namespace, Environment, Source, Status string
 }
 type configDoc struct {
+	switches                       map[string]string
 	module, namespace, env, source string
 	values                         map[string]string
 }

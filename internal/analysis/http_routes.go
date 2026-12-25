@@ -23,12 +23,16 @@ type routeSnapshot struct {
 	docs        []configDoc
 }
 type gatewayRoute struct {
+	Upstream                    *UpstreamEvidence `json:"-"`
 	Gateway                     string
 	Hours                       int
 	Method, Host, Path, Service string
 	Hits                        int
 }
 type RouteEvidence struct {
+	Guard                                                  string            `json:",omitempty"`
+	Disabled                                               bool              `json:",omitempty"`
+	Upstream                                               *UpstreamEvidence `json:",omitempty"`
 	Gateway, Path                                          string
 	Hours                                                  int
 	Environment, ObservedAt, Source, Host, Service, Status string
@@ -108,6 +112,16 @@ func (h *httpIndex) route(f *source, r *Resource) *RouteEvidence {
 			found = true
 			value = v
 			ev.Source = d.source
+			if r.switchKey != "" {
+				ev.Guard = r.switchKey + " 需要 " + r.switchWant
+				if val := d.switches[r.switchKey]; val != "" {
+					ev.Guard += "，当前 " + val
+					ev.Disabled = val != r.switchWant
+				}
+				if ev.Disabled {
+					ev.Guard += "，当前配置不走此分支"
+				}
+			}
 		}
 		return found
 	}
@@ -145,12 +159,14 @@ func (h *httpIndex) route(f *source, r *Resource) *RouteEvidence {
 			}
 			continue
 		}
-		if ev.Service != "" && ev.Service != g.Service {
+		if ev.Service != "" && (ev.Service != g.Service || (ev.Upstream == nil) != (g.Upstream == nil) || ev.Upstream != nil && *ev.Upstream != *g.Upstream) {
+			ev.Upstream = nil
 			ev.Service = ""
 			ev.Status = "网关多目标"
 			ev.Hits = 0
 			return ev
 		}
+		ev.Upstream = g.Upstream
 		ev.Gateway = g.Gateway
 		ev.Hours = g.Hours
 		ev.Service = g.Service
@@ -160,7 +176,10 @@ func (h *httpIndex) route(f *source, r *Resource) *RouteEvidence {
 			ev.Status = "网关已观测"
 		}
 	}
-	if ev.Hits > 0 && strings.EqualFold(ev.Service, ev.Host) {
+	if ev.Upstream != nil && ev.Upstream.Service != "" {
+		ev.Service = ev.Upstream.Service
+		ev.Status = "网关已观测 · Kubernetes Service"
+	} else if ev.Hits > 0 && strings.EqualFold(ev.Service, ev.Host) {
 		ev.Service = ""
 		ev.Status = "网关已观测（仅主机）"
 	}
@@ -176,6 +195,9 @@ func (e *RouteEvidence) summary() string {
 	}
 	if e.Hits > 0 {
 		text += fmt.Sprintf("（%d 次）", e.Hits)
+	}
+	if e.Guard != "" {
+		text += " · " + e.Guard
 	}
 	if e.ObservedAt != "" {
 		text += " · " + e.ObservedAt

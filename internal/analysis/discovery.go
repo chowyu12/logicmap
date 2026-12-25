@@ -230,10 +230,15 @@ func appIdentity(docs []configDoc, keys []string, env string) (string, string) {
 func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
 	mods := run.modules(b.graph, b.methods, cfg)
 	keys := map[string][]string{}
+	switches := map[string][]string{}
 	for site, r := range b.resources {
 		if r.System == "HTTP" && r.BaseKey != "" && (r.Key != "" || r.endpoint) {
 			name := cfg.scope(b.methods[site.id].src).module.Name
 			keys[name] = append(keys[name], r.BaseKey)
+			r.switchKey, r.switchWant = requestSwitch(b.methods[site.id], site.pos, r.BaseKey)
+			if r.switchKey != "" {
+				switches[name] = append(switches[name], r.switchKey)
+			}
 		}
 	}
 	d := run.profile.Discovery
@@ -260,7 +265,7 @@ func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
 			m.Issue = "未找到唯一 Apollo 应用"
 			continue
 		}
-		s := liveService{Module: name, Keys: m.Keys, Apollo: d.Apollo}
+		s := liveService{switches: switches[name], Module: name, Keys: m.Keys, Apollo: d.Apollo}
 		s.Apollo.Command = slices.Clone(s.Apollo.Command)
 		for i, v := range s.Apollo.Command {
 			s.Apollo.Command[i] = strings.ReplaceAll(v, "{{app}}", m.Application)

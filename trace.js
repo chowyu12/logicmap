@@ -97,9 +97,26 @@ export async function openTrace(entry, fetchDeps = false) {
     }
   }
 }
+function upstreamReport(http) {
+  const u = http?.Route?.Upstream;
+  if (!u) return "";
+  const route = http.Route;
+  return `<section class="upstreamReport">
+    ${route.Guard ? `<b class="guard">${esc(route.Guard)}</b>` : ""}
+    <div>${esc(u.Address)} → ${esc([u.Namespace, u.Service].filter(Boolean).join("/") || "待核实")}</div>
+    ${u.Backend ? `<div>转发路径　${esc(u.Backend)}</div>` : ""}
+    <small>${esc([u.Workload, u.Module, u.Revision].filter(Boolean).join(" · "))}</small>
+    <div>${esc(http.Handler || u.Issue || http.Note)}</div>
+    ${(http.Queries || []).map(q => `<details>
+      <summary>${esc(q.Operation || "查询")} ${esc(q.Tables.join("、"))}</summary>
+      <div>${esc(q.Path.join(" → "))}</div>
+      ${[...(q.Rules || []).filter(s => s.startsWith("调用条件")), ...(q.Filters || []), q.Order, q.Pagination].filter(Boolean).map(s => `<div>${esc(s)}</div>`).join("")}
+    </details>`).join("")}
+  </section>`;
+}
 function httpEvidence(http) {
   if (!http) return "";
-  return `<div class="dbReport"><strong>${esc(http.Service || "HTTP")} · ${esc(http.Handler || "未定位")}</strong><p>${esc(http.Note)}</p>${http.Steps?.length ? `<details><summary>实现依据 · ${http.Steps.length} 处</summary><ul>${http.Steps.map((s) => `<li>${esc(s.Name)}<br>${esc(s.Path)} · L${s.Line}</li>`).join("")}</ul></details>` : ""}</div>`;
+  return `<div class="dbReport"><strong>${esc(http.Service || "HTTP")} · ${esc(http.Handler || "未定位")}</strong><p>${esc(http.Note)}</p>${upstreamReport(http)}${http.Steps?.length ? `<details><summary>实现依据 · ${http.Steps.length} 处</summary><ul>${http.Steps.map((s) => `<li>${esc(s.Name)}<br>${esc(s.Path)} · L${s.Line}</li>`).join("")}</ul></details>` : ""}</div>`;
 }
 function resourceReport(r) {
   return `<div class="dbReport"><strong>${esc(r.System)} · ${esc(r.Operation)}</strong>
@@ -148,6 +165,7 @@ function mappingDialog(live) {
       <b>${esc(r.Method)} ${esc(r.Host + r.Path || r.Config || "动态地址")}</b>
       <div>${esc([r.Status, r.Service, r.Gateway, r.Hits ? "近 " + r.Hours + " 小时 · " + r.Hits + " 次" : ""].filter(Boolean).join(" · "))}</div>
       <small>${esc([r.Module, r.Config, r.Site.Path + " L" + r.Site.Line].filter(Boolean).join(" · "))}</small>
+      ${upstreamReport(r.Implementation)}
     </article>`).join("")}
     <h3>服务映射</h3>
     ${rows.map(([name, m]) => `<article>

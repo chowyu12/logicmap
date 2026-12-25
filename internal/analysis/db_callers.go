@@ -72,6 +72,7 @@ type sqlScope struct {
 	recv         string
 	fieldsByName map[string]string
 	locals       map[string]string
+	lists        map[string][]string
 }
 
 func (s sqlScope) value(e ast.Expr, depth int) string {
@@ -116,7 +117,13 @@ func (s sqlScope) value(e ast.Expr, depth int) string {
 			return format
 		case "Join":
 			if len(v.Args) == 2 {
-				return strings.Join(strings.Split(next(v.Args[0]), ","), next(v.Args[1]))
+				if items, ok := s.lists[ident(v.Args[0])]; ok {
+					return strings.Join(items, next(v.Args[1]))
+				}
+				if x := next(v.Args[0]); x != "" {
+					return strings.Join(strings.Split(x, ","), next(v.Args[1]))
+				}
+				return "?"
 			}
 		case "Remove":
 			cols := strings.Split(next(v.Args[0]), ",")
@@ -164,7 +171,7 @@ func (t DatabaseTarget) scanSQL(m *method, d *dbBindings, emit func(DatabaseAcce
 }
 
 func scanStatements(m *method, d *dbBindings, params map[string]string, emit func(*ast.CallExpr, string), binding func(string)) {
-	s := sqlScope{dbBindings: d, u: m.src.unit, locals: map[string]string{}}
+	s := sqlScope{lists: map[string][]string{}, dbBindings: d, u: m.src.unit, locals: map[string]string{}}
 	if r := m.decl.Recv; r != nil && len(r.List[0].Names) > 0 {
 		s.recv = r.List[0].Names[0].Name
 		s.fieldsByName = d.fields[ident(r.List[0].Type)]
@@ -180,6 +187,18 @@ func scanStatements(m *method, d *dbBindings, params map[string]string, emit fun
 			}
 			for i, l := range x.Lhs {
 				if name := ident(l); name != "" {
+					delete(s.lists, name)
+					if obj, ok := x.Rhs[i].(*ast.CompositeLit); ok {
+						if typ, ok := obj.Type.(*ast.ArrayType); ok && ident(typ.Elt) == "string" {
+							for _, item := range obj.Elts {
+								v := s.value(item, 0)
+								if v == "" {
+									v = "?"
+								}
+								s.lists[name] = append(s.lists[name], v)
+							}
+						}
+					}
 					val := s.value(x.Rhs[i], 0)
 					if x.Tok == token.ADD_ASSIGN {
 						val = s.locals[name] + val
@@ -205,7 +224,7 @@ func scanStatements(m *method, d *dbBindings, params map[string]string, emit fun
 			// the SQL string. Never search subsequent bind values.
 			args := x.Args
 			switch shortName(x.Fun) {
-			case "Get", "Select", "GetContext", "SelectContext":
+			case "GetAll", "GetAllWithContext", "Get", "Select", "GetContext", "SelectContext":
 				args = args[:min(len(args), 3)]
 			case "Query", "QueryContext", "QueryRow", "QueryRowContext", "Exec", "ExecContext", "NamedExec", "NamedExecContext", "PrepareContext", "PrepareBatch":
 				args = args[:min(len(args), 2)]

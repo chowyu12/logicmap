@@ -143,12 +143,14 @@ func (b *flowBuilder) resolveHTTP() {
 				target = ev.Service
 			}
 			match := HTTPResolution{Note: "运行时地址未确定"}
-			if r.Key != "" && (ev == nil || ev.Status != "网关已观测（仅主机）") {
+			if ev != nil && ev.Upstream != nil {
+				match = h.upstreamRoute(r.Operation, ev.Path, ev.Upstream)
+			} else if r.Key != "" && (ev == nil || ev.Status != "网关已观测（仅主机）") {
 				match = *h.lookup(r.Operation, r.Key, target)
 			}
 			match.Route = ev
 			if ev != nil {
-				if ev.Status == "网关已观测（仅主机）" || ev.Status == "网关多目标" || ev.Status == "配置冲突" || ev.Status == "仅其他主机命中" {
+				if ev.Upstream == nil && ev.Status == "网关已观测（仅主机）" || ev.Status == "网关多目标" || ev.Status == "配置冲突" || ev.Status == "仅其他主机命中" {
 					match = HTTPResolution{Route: ev, Note: "目标未核实，未关联数据库"}
 				}
 				if target != "" && match.Handler != "" {
@@ -167,6 +169,9 @@ func (b *flowBuilder) resolveHTTP() {
 				case r.Dynamic:
 					req.Status = "运行时地址未确定"
 				case ev != nil:
+					if ev.Upstream != nil {
+						req.Implementation = &match
+					}
 					req.Gateway = ev.Gateway
 					req.Hours = ev.Hours
 					if ev.Path != "" {
@@ -214,7 +219,10 @@ func (w *serviceWalk) httpCall(i int, c *ast.CallExpr, r *Resource, next int) in
 	recv := w.add(i, c, "HTTP 实现", title, next)
 	server := &w.Nodes[recv-1]
 	server.HTTP = match
-	server.Candidate = match.Route == nil || match.Route.Service == ""
+	server.Candidate = match.Route == nil || match.Route.Service == "" || match.Route.Disabled
+	if match.Route != nil && match.Route.Disabled {
+		server.Text += "（当前配置未启用）"
+	}
 	if len(match.Steps) > 0 {
 		server.Line = match.Steps[0].Line
 		server.EndLine = server.Line
@@ -234,6 +242,9 @@ func (w *serviceWalk) httpCall(i int, c *ast.CallExpr, r *Resource, next int) in
 	start := w.add(i, c, "HTTP", r.Operation+" "+r.Key, recv)
 	n := &w.Nodes[start-1]
 	n.Callee = match.Service
+	if match.Route != nil && match.Route.Disabled {
+		n.Text += "（当前配置未启用）"
+	}
 	n.Candidate = server.Candidate
 	resource := *r
 	resource.Path = frame.callPath()

@@ -11,6 +11,7 @@ import (
 // Resource is a source-backed client boundary. Key is an expression if its
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
+	switchKey, switchWant       string
 	Host                        string `json:",omitempty"`
 	endpoint                    bool
 	BaseKey                     string          `json:",omitempty"`
@@ -195,6 +196,17 @@ var batchSQL = regexp.MustCompile("(?i)^insert\\s+into\\s+([`a-z0-9_.]+)\\s*$")
 
 func queryFromSQL(s string, batch bool) *DatabaseQuery {
 	if q := literalQuery(s); q != nil {
+		if st, err := sql.Parse(s); err == nil {
+			if sel, ok := st.(*sql.Select); ok && len(sel.From) > 1 {
+				for _, expr := range sel.From[1:] {
+					if alias, ok := expr.(*sql.AliasedTableExpr); ok {
+						if t, ok := alias.Expr.(sql.TableName); ok {
+							q.Tables = append(q.Tables, sql.String(t))
+						}
+					}
+				}
+			}
+		}
 		return q
 	}
 	if batch {
