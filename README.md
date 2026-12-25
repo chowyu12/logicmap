@@ -1,6 +1,6 @@
 # LogicMap
 
-LogicMap 把 Go 函数画成可交互的流程图。选中一个判断条件，就能看到两条分支分别通向哪里、哪些路径会提前返回，以及每个节点对应的源码行。
+LogicMap 在本地索引多个目录和 Git 仓库，按 Go 模块和导入路径展示仓库依赖，并把 Go 函数画成可交互的流程图。选中一个判断条件，就能看到两条分支分别通向哪里、哪些路径会提前返回，以及每个节点对应的源码行。
 
 | 使用方式 | 适用场景 | 入口 |
 | --- | --- | --- |
@@ -51,6 +51,26 @@ flowchart TD
 
 上图节选自示例逻辑。要查看完整流程，可在桌面应用中打开 `sample/`，或把下方生成的报告导入浏览器。
 
+## 多仓库工作区
+
+用 `workspace` 扫描一个包含多个仓库的父目录，也可以同时传入分散的目录。下列示例可在本仓库中直接运行。
+
+```sh
+./bin/logicmap workspace .
+./bin/logicmap workspace -json internal sample > workspace.json
+./bin/logicmap analyze -func CreateOrder internal sample
+```
+
+| 命令 | 输出 | 使用建议 |
+| --- | --- | --- |
+| `workspace -json` | 根目录、仓库、模块、包、文件、符号位置和跨仓库导入关系 | 大目录先建索引。索引不含完整源码，但包含内部命名和路径 |
+| `analyze -json` | 匹配文件的完整源码、函数节点和连线 | 对目标文件或小范围目录生成可离线查看的流程图 |
+
+- 根目录按规范路径排序，重复或被父目录覆盖的输入只扫描一次。工作区内遇到 `.git` 目录或文件就建立仓库边界，支持嵌套仓库和 Git worktree。没有 Git 标记的 Go 文件按所选根目录归组。只在所选范围内发现仓库和模块。
+- 每个 `go.mod` 都建立模块边界。仓库允许包含多个模块，同名模块的不同检出目录独立显示。生成文件按 Go 标准生成标记识别，计入总数，默认在函数搜索中隐藏。
+- `Links` 按 Go 源码的 `import` 路径与本地模块下的包路径精确匹配。展开依赖可查看 `Imports`。多个仓库提供同一包时保留所有外部候选并标记 `Ambiguous`。当前仓库本身提供该包时不建立外部连线。未解析 `go.work`、`replace`、构建标签和运行时 RPC 路由。
+- `Repositories[].Root` 引用 `Roots`，`Files[].Repo` 和 `Links[].From/To` 引用 `Repositories`。数组下标从 0 开始，只在本次索引内有效。文件和模块目录均相对所属根目录。
+
 ## 命令行
 
 ```sh
@@ -81,7 +101,7 @@ flowchart TD
 | `Edges[].Label` | 条件分支标为「是」或「否」，普通连线为空字符串 |
 | `Warnings` | 跳过的语法错误文件及原因，无警告时为 `null` |
 
-部分文件有语法错误时，CLI 继续分析其他文件。文本模式将警告写入标准错误，JSON 模式将警告放入报告。找不到匹配函数、读取失败或超过扫描上限时，命令以非零状态退出。
+部分文件有语法错误时，CLI 继续分析其他文件。文本模式将警告写入标准错误，JSON 模式将警告放入报告。指定的根目录无法打开，或 `analyze` 找不到匹配函数时，命令以非零状态退出。
 
 ## 桌面应用
 
@@ -92,10 +112,10 @@ npm ci
 npm run app
 ```
 
-1. 点击左侧「打开 Go 项目」，选择包含 `.go` 文件的目录。
-2. 按函数名或文件路径搜索，选中函数后查看流程图。
-3. 点击节点查看源码和后续分支。点击右侧带节点的源码行可反向定位。
-4. 拖动画布平移，使用左下角控件缩放或适应画布。
+1. 启动后点击「选择一个或多个目录」。可选仓库共同的父目录，也可用「添加目录」合并其他位置。移除目录仅更新本次工作区，不删除文件。
+2. 在「整个工作区」搜索函数、包名或路径，也可在左侧限定仓库，在「模块」中选择具体模块。点击「仓库依赖」查看导入关系和候选来源。
+3. 点击搜索结果后，桌面端才调用内置 CLI 读取对应文件的函数图。点击节点和源码行可双向定位，拖动画布平移，用左下角控件缩放。
+4. 点击「返回工作区」保留搜索条件。切换分支或文件变化后可手动刷新索引。工作区保存在当前会话，重启后需要重新选目录。
 
 ### 构建 macOS 应用
 
@@ -112,7 +132,7 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 
 - `npm run dev` 启动开发服务器，访问终端显示的地址。
 - `npm run build` 生成单文件 `LogicMap.html`，可直接双击离线打开。
-- 点击「导入 CLI 报告」，选择 `report.json`。浏览器版读取报告，直接扫描本地项目请使用 CLI 或桌面应用。
+- 点击「导入 CLI 报告」，选择 `report.json` 查看函数图，或选择 `workspace.json` 浏览索引和依赖。浏览器版读取报告，直接扫描本地项目请使用 CLI 或桌面应用。
 
 内置订单演示提供业务说明、接口目录、分支模拟和两份源码快照的对比。这些说明与接口信息由示例预设，导入真实项目后展示的是函数内静态分析结果。
 
@@ -121,7 +141,7 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 - **控制流**：展开 `if`、`else if`、`else`、初始化语句和提前返回。重复调用分别创建节点。
 - **折叠语句**：循环、`switch`、`select`、标签和跳转按单节点展示，后续连线只表示源码顺序。工具暂不推导跨函数调用链、运行时分派、并发调度或 `defer` 执行顺序。
 - **扫描范围**：递归扫描目录时跳过隐藏目录、`vendor`、`node_modules`、`target`、符号链接和 `*_test.go`。可显式指定单个测试文件。当前不按构建标签筛选文件。
-- **规模限制**：一次扫描的 Go 源码总量上限为 32 MiB。单个函数超过 350 个节点时，界面保留源码并跳过图形布局。
+- **规模限制**：单个 Go 文件超过 32 MiB 时跳过并记录警告。多目录不共用总量上限，完整报告的内存占用随源码和节点数增长。单个函数超过 350 个节点时，界面保留源码并跳过图形布局。
 
 ## 开发与测试
 
@@ -130,6 +150,7 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 | [main.go](main.go) | CLI 参数、文本和 JSON 输出 |
 | [internal/analysis](internal/analysis) | 目录扫描、Go AST 解析和函数内流程图生成 |
 | [src-tauri](src-tauri) / [sidecar.js](sidecar.js) | 原生目录选择、内置 CLI 的构建和调用 |
+| [workspace.js](workspace.js) | 多目录工作区、模块筛选、函数搜索和仓库依赖 |
 | [project.js](project.js) | 报告读取、函数搜索、图形布局和源码联动 |
 | [internal/demo](internal/demo) / [app.js](app.js) | 订单演示和示例快照对比 |
 
@@ -137,6 +158,7 @@ open src-tauri/target/release/bundle/macos/LogicMap.app
 go test ./...   # 分析器与示例测试
 go vet ./...    # Go 静态检查
 npm test        # Go 测试、网页构建和离线 HTML 打包
+node sidecar.js && cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 桌面应用需另行运行 `npm run app:build` 验证打包。

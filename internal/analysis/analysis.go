@@ -6,8 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
-	"os"
+
 	"path/filepath"
 	"strings"
 )
@@ -38,60 +37,46 @@ type Edge struct {
 	Label    string
 }
 
-func Scan(path, filter string) (Report, error) {
-	root, err := filepath.Abs(path)
+func Scan(path, filter string) (Report, error) { return ScanMany([]string{path}, filter) }
+
+func ScanMany(paths []string, filter string) (Report, error) {
+	roots, err := Roots(paths)
 	if err != nil {
 		return Report{}, err
 	}
-	report := Report{Version: 1, Project: filepath.Base(root)}
-	var size int64
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor" || d.Name() == "node_modules" || d.Name() == "target") {
-				return fs.SkipDir
+	report := Report{Version: 1, Project: filepath.Base(roots[0])}
+	if len(roots) > 1 {
+		report.Project = fmt.Sprintf("%d 个目录", len(roots))
+	}
+	warn := func(msg string) { report.Warnings = append(report.Warnings, msg) }
+	for i, root := range roots {
+		err := walk(root, nil, func(p string, src []byte) error {
+			rel := relative(root, p)
+			if rel == "." {
+				rel = filepath.Base(root)
+			}
+			if len(roots) > 1 {
+				rel = fmt.Sprintf("%d-%s/%s", i+1, filepath.Base(root), rel)
+			}
+			file, err := parse(rel, src, filter)
+			if err != nil {
+				warn(err.Error())
+				return nil
+			}
+			if len(file.Functions) > 0 {
+				report.Files = append(report.Files, file)
 			}
 			return nil
-		}
-		if !d.Type().IsRegular() || filepath.Ext(p) != ".go" || p != root && strings.HasSuffix(p, "_test.go") {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, p)
-		if rel == "." {
-			rel = d.Name()
-		}
-		stat, err := d.Info()
+		}, warn)
 		if err != nil {
-			return err
+			return report, err
 		}
-		size += stat.Size()
-		if size > 32<<20 {
-			return fmt.Errorf("Go 源码超过 32 MiB，请选择更小的目录")
-		}
-		src, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		file, err := parse(filepath.ToSlash(rel), src, filter)
-		if err != nil {
-			report.Warnings = append(report.Warnings, err.Error())
-			return nil
-		}
-		if len(file.Functions) > 0 {
-			report.Files = append(report.Files, file)
-		}
-		return nil
-	})
-	if err != nil {
-		return report, err
 	}
 	if len(report.Files) == 0 {
 		if len(report.Warnings) > 0 {
 			return report, fmt.Errorf("无法解析 Go 源码: %s", report.Warnings[0])
 		}
-		return report, fmt.Errorf("未找到匹配的 Go 函数: %s", path)
+		return report, fmt.Errorf("未找到匹配的 Go 函数")
 	}
 	return report, nil
 }
@@ -110,10 +95,7 @@ func parse(path string, src []byte, filter string) (File, error) {
 		if !ok || fn.Body == nil {
 			continue
 		}
-		name := fn.Name.Name
-		if fn.Recv != nil && len(fn.Recv.List) > 0 {
-			name = "(" + text(fn.Recv.List[0].Type) + ")." + name
-		}
+		name := functionName(fn, text)
 		if filter != "" && filter != name && filter != fn.Name.Name {
 			continue
 		}

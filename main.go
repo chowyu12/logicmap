@@ -10,9 +10,41 @@ import (
 )
 
 func run(args []string, w io.Writer) error {
-	const usage = "logicmap analyze [-json] [-func Name] [Go 文件或目录，默认当前目录]"
+	const usage = "logicmap workspace [-json] [目录 ...]\nlogicmap analyze [-json] [-func Name] [文件或目录 ...]"
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(w, usage)
+		return nil
+	}
+	if args[0] == "workspace" {
+		flags := flag.NewFlagSet("workspace", flag.ContinueOnError)
+		jsonMode := flags.Bool("json", false, "输出仓库、模块、符号及依赖索引")
+		if err := flags.Parse(args[1:]); err != nil {
+			if err == flag.ErrHelp {
+				return nil
+			}
+			return err
+		}
+		ws, err := analysis.Index(flags.Args())
+		if err != nil {
+			return err
+		}
+		if *jsonMode {
+			return json.NewEncoder(w).Encode(ws)
+		}
+		for _, msg := range ws.Warnings {
+			fmt.Fprintln(os.Stderr, msg)
+		}
+		fmt.Fprintf(w, "%d 个目录 · %d 个仓库或普通目录 · %d 个 Go 文件\n", len(ws.Roots), len(ws.Repositories), len(ws.Files))
+		for id, r := range ws.Repositories {
+			fmt.Fprintf(w, "#%d [%d] %s/%s  (%d 模块)\n", id, r.Root, ws.Roots[r.Root], r.Path, len(r.Modules))
+		}
+		for _, link := range ws.Links {
+			mark := ""
+			if link.Ambiguous {
+				mark = " · 多个候选"
+			}
+			fmt.Fprintf(w, "#%d → #%d  %d 个导入路径%s\n", link.From, link.To, len(link.Imports), mark)
+		}
 		return nil
 	}
 	if args[0] != "analyze" {
@@ -27,14 +59,7 @@ func run(args []string, w io.Writer) error {
 		}
 		return err
 	}
-	if flags.NArg() > 1 {
-		return fmt.Errorf("用法: %s", usage)
-	}
-	path := "."
-	if flags.NArg() == 1 {
-		path = flags.Arg(0)
-	}
-	report, err := analysis.Scan(path, *name)
+	report, err := analysis.ScanMany(flags.Args(), *name)
 	if err != nil {
 		return err
 	}

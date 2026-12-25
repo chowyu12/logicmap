@@ -1,14 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::process::Command;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+};
 use tauri_plugin_dialog::DialogExt;
 
-#[tauri::command]
-async fn open_project(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let Some(folder) = app.dialog().file().blocking_pick_folder() else {
-        return Ok(None);
-    };
-    let path = folder.into_path().map_err(|err| err.to_string())?;
+#[derive(Default)]
+struct Roots(Mutex<Vec<PathBuf>>);
+
+fn run(args: &[&str], paths: &[PathBuf]) -> Result<String, String> {
     let cli = std::env::current_exe()
         .map_err(|err| err.to_string())?
         .with_file_name(format!("logicmap-cli{}", std::env::consts::EXE_SUFFIX));
@@ -19,22 +21,131 @@ async fn open_project(app: tauri::AppHandle) -> Result<Option<String>, String> {
         cmd.creation_flags(0x08000000);
     }
     let output = cmd
-        .args(["analyze", "-json", "--"])
-        .arg(path)
+        .args(args)
+        .arg("--")
+        .args(paths)
         .output()
         .map_err(|err| err.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
-    String::from_utf8(output.stdout)
-        .map(Some)
-        .map_err(|err| err.to_string())
+    String::from_utf8(output.stdout).map_err(|err| err.to_string())
 }
 
+fn compact(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort_by_cached_key(|p| p.to_string_lossy().into_owned());
+    let mut roots = Vec::new();
+    for p in paths {
+        if !roots.iter().any(|root: &PathBuf| p.starts_with(root)) {
+            roots.push(p)
+        }
+    }
+    roots
+}
+
+#[tauri::command]
+async fn workspace(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Roots>,
+    action: String,
+    index: usize,
+) -> Result<Option<(Vec<PathBuf>, String)>, String> {
+    let mut paths = state.0.lock().unwrap().clone();
+    match action.as_str() {
+        "open" | "add" => {
+            let Some(dirs) = app.dialog().file().blocking_pick_folders() else {
+                return Ok(None);
+            };
+            if action == "open" {
+                paths.clear()
+            }
+            for d in dirs {
+                paths.push(
+                    d.into_path()
+                        .map_err(|e| e.to_string())?
+                        .canonicalize()
+                        .map_err(|e| e.to_string())?,
+                )
+            }
+        }
+        "remove" if index < paths.len() => {
+            paths.remove(index);
+        }
+        "refresh" => {}
+        _ => return Err("无效的工作区操作".into()),
+    }
+    let paths = compact(paths);
+    let data = if paths.is_empty() {
+        String::new()
+    } else {
+        run(&["workspace", "-json"], &paths)?
+    };
+    *state.0.lock().unwrap() = paths.clone();
+    Ok(Some((paths, data)))
+}
+
+fn checked_go_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let file = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !file.starts_with(root)
+        || !file.is_file()
+        || file.extension().and_then(|x| x.to_str()) != Some("go")
+    {
+        return Err("文件不在所选目录内或不是 Go 源文件".into());
+    }
+    Ok(file)
+}
+
+#[tauri::command]
+async fn analyze_file(
+    state: tauri::State<'_, Roots>,
+    index: usize,
+    path: String,
+    name: String,
+) -> Result<String, String> {
+    let root = state
+        .0
+        .lock()
+        .unwrap()
+        .get(index)
+        .cloned()
+        .ok_or("请重新打开工作区")?;
+    let file = checked_go_file(&root, &path)?;
+    run(&["analyze", "-json", "-func", &name], &[file])
+}
 fn main() {
     tauri::Builder::default()
+        .manage(Roots::default())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![open_project])
+        .invoke_handler(tauri::generate_handler![workspace, analyze_file])
         .run(tauri::generate_context!())
         .expect("failed to start LogicMap");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_overlap() {
+        let root = PathBuf::from("root");
+        assert_eq!(
+            compact(vec![
+                root.join("child"),
+                root.clone(),
+                root.clone(),
+                PathBuf::from("root2")
+            ]),
+            vec![root, PathBuf::from("root2")]
+        );
+    }
+    #[test]
+    fn deny_outside() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        assert!(checked_go_file(&dir, "../main.go").is_err());
+        assert!(checked_go_file(&dir, "Cargo.toml").is_err());
+    }
 }

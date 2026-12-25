@@ -1,4 +1,5 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { mount, inHub, backToHub, useIndex } from "./workspace.js";
+import { isTauri } from "@tauri-apps/api/core";
 import { graphlib, layout } from "@dagrejs/dagre";
 import {
   createIcons,
@@ -55,24 +56,29 @@ let report,
   graph,
   drag,
   busy = false;
-export const openLabel = isTauri() ? "打开 Go 项目" : "导入 CLI 报告";
-export const viewing = () => screen.childElementCount > 0;
+export const openLabel = isTauri() ? "打开工作区" : "导入 CLI 报告";
+export const viewing = () => screen.childElementCount > 0 || inHub();
 
 export async function openProject() {
   if (busy) return;
   busy = true;
   try {
     if (isTauri()) {
-      document.body.classList.add("loading");
-      const json = await invoke("open_project");
-      if (json) load(json);
+      backToHub();
     } else {
       const picker = document.createElement("input");
       picker.type = "file";
       picker.accept = ".json";
       picker.onchange = async () => {
         try {
-          load(await picker.files[0].text());
+          const r = JSON.parse(await picker.files[0].text());
+          if (r.Version === 1 && Array.isArray(r.Roots)) {
+            useIndex(r);
+            screen.replaceChildren();
+          } else {
+            load(r);
+            document.querySelector("#hub").replaceChildren();
+          }
         } catch (e) {
           alert("无法打开报告：" + e.message);
         }
@@ -86,8 +92,7 @@ export async function openProject() {
     document.body.classList.remove("loading");
   }
 }
-function load(json) {
-  const r = JSON.parse(json);
+function load(r, line) {
   if (r.Version !== 1 || !r.Files?.length)
     throw Error("请使用 logicmap analyze -json 生成报告");
   const all = r.Files.flatMap((f) => f.Functions.map((g) => [f, g]));
@@ -107,16 +112,18 @@ function load(json) {
     throw Error("报告结构无效");
   report = r;
   items = all;
-  screen.innerHTML = `<header><strong><span class="logo"><i data-lucide="blocks"></i></span>LogicMap</strong><b>${esc(r.Project)}</b><small>${r.Files.length} 个文件 · ${items.length} 个函数</small><button id="demo">返回示例</button><button class="primary" id="open"><i data-lucide="folder-open"></i>${openLabel}</button></header>
+  screen.innerHTML = `<header><strong><span class="logo"><i data-lucide="blocks"></i></span>LogicMap</strong><b>${esc(r.Project)}</b><small>${r.Files.length} 个文件 · ${items.length} 个函数</small><button id="demo">${line ? "返回工作区" : "返回示例"}</button><button class="primary" id="open"><i data-lucide="folder-open"></i>${openLabel}</button></header>
  <div class="workspace"><aside><div class="filter"><i data-lucide="search"></i><input placeholder="搜索函数或文件" aria-label="搜索函数或文件"></div><div id="functions"></div></aside>
  <main><section></section><div id="canvas"><div id="graph"></div><div class="controls"><button id="out" title="缩小"><i data-lucide="minus"></i></button><button id="actual"></button><button id="in" title="放大"><i data-lucide="plus"></i></button><button id="fit" title="适应画布"><i data-lucide="scan"></i></button></div></div></main>
  <article></article></div>`;
   q("#demo").onclick = () => {
     screen.replaceChildren();
     items = report = fn = file = graph = null;
+    if (line) backToHub();
     window.dispatchEvent(new Event("resize"));
   };
-  q("#open").onclick = openProject;
+  if (line) q("#open").remove();
+  else q("#open").onclick = openProject;
   q("input").oninput = list;
   q("#functions").onclick = (e) => {
     const b = e.target.closest("[data-index]");
@@ -155,7 +162,12 @@ function load(json) {
     if (b) select(+b.dataset.node, !b.classList.contains("box"));
   };
   list();
-  show(0);
+  show(
+    Math.max(
+      0,
+      items.findIndex(([, g]) => g.Line === line),
+    ),
+  );
 }
 function list() {
   const term = q("input").value.toLowerCase();
@@ -278,3 +290,5 @@ function move() {
     "translate(" + dx + "px," + dy + "px) scale(" + scale + ")";
   q("#actual").textContent = Math.round(scale * 100) + "%";
 }
+
+mount(load, openProject);
