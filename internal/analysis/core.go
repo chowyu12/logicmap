@@ -120,7 +120,7 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 				queue = append(queue, target)
 				ids[target] = len(queue)
 			}
-			core.Edges = append(core.Edges, FlowLink{i + 1, ids[target], e.Label})
+			core.Edges = append(core.Edges, FlowLink{From: i + 1, To: ids[target], Label: e.Label})
 		}
 	}
 	// Assign hidden regions once, stopping at visible joins. Details retain
@@ -139,6 +139,7 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 			}
 		}
 	}
+	core.markTransfers()
 	return core
 }
 

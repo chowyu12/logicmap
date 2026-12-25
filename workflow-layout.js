@@ -1,24 +1,23 @@
-// Keep Dagre's rank order and branch order, then place each rank in role
+// Keep Dagre's rank order and branch order, then place each rank in service
 // lanes. Long jumps travel down the lane gutter instead of crossing cards.
 export function workflowLayout(graph, nodes, edges) {
-  const groups = [
-    { label: "请求与响应", key: "entryLane" },
-    { label: "业务与服务", key: "logic" },
-    { label: "数据与外部依赖", key: "resource" },
-  ];
+  const groups = new Map();
   function role(n) {
-    if (n.Resource || n.Database) return groups[2];
-    if (
-      n.Kind === "接收请求" ||
-      n.Kind === "入口" ||
-      n.Kind === "结束" ||
-      n.Kind === "返回结果" ||
-      n.Kind === "异常"
-    )
-      return groups[0];
-    return groups[1];
+    const name = n.ServiceLane || "入口服务";
+    if (!groups.has(name))
+      groups.set(name, {
+        label: name,
+        key:
+          groups.size === 0
+            ? "entryLane"
+            : groups.size % 2
+              ? "logic"
+              : "resource",
+      });
+    return groups.get(name);
   }
-  const lanes = groups.filter((g) => nodes.some((n) => role(n) === g));
+  nodes.forEach(role);
+  const lanes = [...groups.values()];
   const pos = (id) => graph.node(String(id));
   const pitch = Math.max(...nodes.map((n) => pos(n.ID).width)) + 50;
   const ranks = new Map();
@@ -53,18 +52,34 @@ export function workflowLayout(graph, nodes, edges) {
       top += height + 46;
     }
   }
+  // Give alternative returns their own landing ports on a shared response.
+  const returns = new Map();
+  for (const e of edges)
+    if (e.Transfer === "return") {
+      if (!returns.has(e.To)) returns.set(e.To, []);
+      returns.get(e.To).push(e);
+    }
+  for (const list of returns.values())
+    list.sort((a, b) => pos(a.From).row - pos(b.From).row);
   const paths = edges.map((e, i) => {
     const a = pos(e.From),
       b = pos(e.To);
     const start = a.y + a.height / 2,
       end = b.y - b.height / 2;
-    const y1 = rows[a.row].bottom + 22,
-      y2 = rows[b.row].top - 24;
+    const siblings = e.Transfer === "return" ? returns.get(e.To) : null;
+    const offset =
+      siblings?.length > 1
+        ? 0.5 - siblings.indexOf(e) / (siblings.length - 1)
+        : 0;
+    const port = b.x + Math.sign(a.x - b.x) * offset * b.width * 0.48;
+    const y2 = rows[b.row].top - 24 + offset * 16;
+    const long = b.row !== a.row + 1;
+    const y1 = long ? rows[a.row].bottom + 22 : y2;
     const points = [
       { x: a.x, y: start },
       { x: a.x, y: y1 },
     ];
-    if (b.row !== a.row + 1) {
+    if (long) {
       const x = Math.max(
         8,
         Math.min(
@@ -74,17 +89,35 @@ export function workflowLayout(graph, nodes, edges) {
       );
       points.push({ x, y: y1 }, { x, y: y2 });
     }
-    points.push({ x: b.x, y: y2 }, { x: b.x, y: end });
-    const w = Math.min(190, (e.Label?.length || 0) * 13 + 16);
+    points.push({ x: port, y: y2 }, { x: port, y: end });
+    const label = [
+      e.Label,
+      e.Transfer === "call"
+        ? "gRPC 调用"
+        : e.Transfer === "return"
+          ? "返回结果"
+          : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const w = Math.min(190, label.length * 13 + 16);
     const sx = points[points.length - 3].x;
+    const departing =
+      long && e.Transfer && Math.abs(points[2].x - a.x) > w + 12;
     return {
       points,
-      x:
-        sx === b.x
-          ? b.x
-          : b.x +
-            Math.sign(sx - b.x) * Math.min(Math.abs(sx - b.x) / 2, w / 2 + 20),
-      y: y2,
+      label,
+      color:
+        e.Transfer === "call"
+          ? "#6542d2"
+          : e.Transfer === "return"
+            ? "#087860"
+            : null,
+      x: departing
+        ? (points[2].x + a.x) / 2
+        : port +
+          Math.sign(sx - port) * Math.min(Math.abs(sx - port) / 2, w / 2 + 20),
+      y: departing ? y1 : y2,
       width: w,
     };
   });

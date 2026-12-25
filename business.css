@@ -334,3 +334,18 @@
 .swim .bizNode {
   z-index: 2;
 }
+.workflowLane strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bizWires g[data-transfer="return"] polyline {
+  stroke: #087860;
+  stroke-dasharray: 6 4;
+  animation: none;
+}
+.bizWires g[data-transfer="call"] polyline {
+  stroke: #6542d2;
+  stroke-dasharray: none;
+  animation: none;
+}

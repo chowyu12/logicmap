@@ -45,7 +45,10 @@ function detailLabel(steps) {
 }
 
 function dependencyName(n) {
-  if (n.RPC) return "gRPC · " + n.RPC;
+  if (n.RPC)
+    return n.Callee
+      ? n.ServiceLane + " → " + n.Callee + " · gRPC " + n.RPC.split(".").at(-1)
+      : "gRPC · " + n.RPC;
   const r = n.Resource;
   const action = n.Database
     ? (n.Database.Operation || "查询") + " " + n.Database.Tables.join("、")
@@ -56,7 +59,7 @@ function dependencyName(n) {
       ]
         .filter(Boolean)
         .join(" ");
-  return [n.Service, action].filter(Boolean).join(" → ");
+  return [n.ServiceLane || n.Service, action].filter(Boolean).join(" → ");
 }
 
 export function businessChart(host, flow, initial, total, switchFlow, onPick) {
@@ -64,7 +67,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const links = Nodes.map(() => []);
   for (const e of Edges || []) links[e.From - 1].push(e);
   const mode = flow.StageCount ? "stage" : Nodes[0].SourceID ? "core" : "full";
-  const lanes = mode === "stage" && !flow.Open;
+  const lanes = Nodes.some((n) => n.ServiceLane) || mode === "stage";
   const resources = Nodes.filter((n) => n.Database || n.Resource || n.RPC);
   const jumps = flow.StageCount
     ? Nodes
@@ -96,7 +99,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
  ${flow.Open ? `<button class="flowSwitch" data-collapse>收起阶段 ${flow.Open}</button>` : ""}
  <select aria-label="定位流程阶段">${jumps.map((n) => `<option value="${n.ID}">${n.ID} · ${esc(n.Kind)}　${esc(n.Text)}</option>`).join("")}</select>
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
- ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.Text)}">${n.ID} · ${esc(dependencyName(n))}</button>`).join("")}</div>` : ""}
+ ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.RPC || n.Text)}">${n.ID} · ${esc(dependencyName(n))}</button>`).join("")}</div>` : ""}
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
  <div class="flowInfo">${flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
@@ -118,7 +121,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   plane.classList.toggle("swim", !!lanes);
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Callee ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)
@@ -147,7 +150,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
       swim.lanes
         .map(
           (l, i) =>
-            `<div class="workflowLane ${l.key}" style="left:${i * swim.pitch}px;width:${swim.pitch}px"><strong>${l.label}</strong></div>`,
+            `<div class="workflowLane ${l.key}" style="left:${i * swim.pitch}px;width:${swim.pitch}px"><strong title="${esc(l.label)}">${esc(l.label)}</strong></div>`,
         )
         .join(""),
     );
@@ -166,16 +169,31 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
           x,
           y,
           width: w,
+          label,
+          color: transferColor,
         } = swim?.paths[+edge.name] || graph.edge(edge),
         e = Edges[+edge.name];
       const color =
-        e.Label === "是" ? "#16886e" : e.Label === "否" ? "#c67737" : "#8194b1";
-      return `<g data-from="${e.From}" data-to="${e.To}"><polyline points="${points.map((p) => p.x + "," + p.y).join(" ")}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#bizArrow)"/>${e.Label ? `<rect x="${x - w / 2}" y="${y - 10}" width="${w}" height="20" rx="7" fill="white"/><text x="${x}" y="${y + 4}" fill="${color}" text-anchor="middle" font-size="12">${esc(e.Label)}</text>` : ""}</g>`;
+        transferColor ||
+        (e.Label === "是"
+          ? "#16886e"
+          : e.Label === "否"
+            ? "#c67737"
+            : "#8194b1");
+      const caption = label ?? e.Label;
+      return `<g data-transfer="${e.Transfer || ""}" data-from="${e.From}" data-to="${e.To}"><polyline points="${points.map((p) => p.x + "," + p.y).join(" ")}" fill="none" stroke="${color}" stroke-width="${e.Transfer ? 2.6 : 1.6}" ${e.Transfer === "return" ? 'stroke-dasharray="6 4"' : ""} stroke-linejoin="round" marker-end="url(#bizArrow${e.Transfer || ""})"/>${caption ? `<rect x="${x - w / 2}" y="${y - 10}" width="${w}" height="20" rx="7" fill="white"/><text x="${x}" y="${y + 4}" fill="${color}" text-anchor="middle" font-size="12">${esc(caption)}</text>` : ""}</g>`;
     })
     .join("");
   plane.insertAdjacentHTML(
     "afterbegin",
-    `<svg class="bizWires" style="width:${width}px;height:${height}px" aria-hidden="true"><defs><marker id="bizArrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#8194b1"/></marker></defs>${paths}</svg>`,
+    `<svg class="bizWires" style="width:${width}px;height:${height}px" aria-hidden="true"><defs>${Object.entries(
+      { "": "#8194b1", call: "#6542d2", return: "#087860" },
+    )
+      .map(
+        ([id, color]) =>
+          `<marker id="bizArrow${id}" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="${color}"/></marker>`,
+      )
+      .join("")}</defs>${paths}</svg>`,
   );
   let scale = 1,
     active = Entry;

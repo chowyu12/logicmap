@@ -74,7 +74,7 @@ func TestStageBranches(t *testing.T) {
 	f := BusinessFlow{Entry: 1, Partial: true, Nodes: []FlowNode{
 		{ID: 1, Kind: "入口"}, {ID: 2, Kind: "处理", Text: "查询"}, {ID: 3, Kind: "判断", Text: "有库存"},
 		{ID: 4, Kind: "返回", Text: "订单"}, {ID: 5, Kind: "返回", Text: "库存不足"}},
-		Edges: []FlowLink{{1, 2, ""}, {2, 3, ""}, {3, 4, "是"}, {3, 5, "否"}}}
+		Edges: []FlowLink{{From: 1, To: 2}, {From: 2, To: 3}, {From: 3, To: 4, Label: "是"}, {From: 3, To: 5, Label: "否"}}}
 	s := f.StageFlow(nil)
 	if !s.Partial || len(s.Nodes) != 4 || len(s.Edges) != 3 || s.Edges[1].Label != "是" || s.Edges[2].Label != "否" {
 		t.Fatal(s)

@@ -17,6 +17,8 @@ type BusinessFlow struct {
 	Partial bool
 }
 type FlowNode struct {
+	ServiceLane                 string         `json:",omitempty"`
+	Callee                      string         `json:",omitempty"`
 	Service                     string         `json:",omitempty"`
 	RPC                         string         `json:",omitempty"`
 	Origin                      string         `json:",omitempty"`
@@ -32,16 +34,18 @@ type FlowNode struct {
 	Candidate                   bool
 }
 type FlowLink struct {
+	Transfer string `json:",omitempty"`
 	From, To int
 	Label    string
 }
 type flowBuilder struct {
-	keys      *redisIndex
-	arguments [][]ast.Expr
-	resolver  *resolver
-	stack     []int
-	queries   map[dbSite]*DatabaseQuery
-	resources map[dbSite]*Resource
+	serviceLane string
+	keys        *redisIndex
+	arguments   [][]ast.Expr
+	resolver    *resolver
+	stack       []int
+	queries     map[dbSite]*DatabaseQuery
+	resources   map[dbSite]*Resource
 	BusinessFlow
 	graph          *CallGraph
 	methods        []*method
@@ -77,13 +81,13 @@ func (b *flowFrame) node(n ast.Node, kind, text string, next int) int {
 	case "异常":
 		lane = "异常"
 	}
-	b.Nodes = append(b.Nodes, FlowNode{Lane: lane, ID: id, Function: b.id, Line: b.f.line(n), EndLine: statementEnd(b.f, n), Kind: kind, Text: text})
+	b.Nodes = append(b.Nodes, FlowNode{ServiceLane: b.serviceLane, Lane: lane, ID: id, Function: b.id, Line: b.f.line(n), EndLine: statementEnd(b.f, n), Kind: kind, Text: text})
 	b.link(id, next, "")
 	return id
 }
 func (b *flowBuilder) link(from, to int, label string) {
 	if to != 0 {
-		b.Edges = append(b.Edges, FlowLink{from, to, label})
+		b.Edges = append(b.Edges, FlowLink{From: from, To: to, Label: label})
 	}
 }
 func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
@@ -149,6 +153,7 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 		}
 	}
 	b.Partial = g.Truncated
+	b.serviceLane = b.serviceName(0, "")
 	first := b.function(0, 0)
 	title := g.Nodes[0].Name
 	if g.API != nil {
@@ -157,6 +162,7 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 	root := &flowFrame{flowBuilder: b, logicReader: logicReader{f: methods[0].src}}
 	b.Entry = root.node(methods[0].decl, "入口", title, first)
 	b.compact()
+	b.markTransfers()
 	return &b.BusinessFlow
 }
 
@@ -643,6 +649,59 @@ func (b *flowFrame) owner() string {
 	}
 	return ""
 }
+
+// Only a resolved RPC switches execution context. Ordinary imported helpers
+// and generated clients run in the caller, even if owned by another module.
+func (b *flowBuilder) serviceName(id int, rpc string) string {
+	loc := b.graph.Nodes[id]
+	name := ""
+	if loc.Repo >= 0 && loc.Repo < len(b.graph.Repositories) {
+		repo := b.graph.Repositories[loc.Repo]
+		var best Module
+		for _, m := range repo.Modules {
+			if (m.Path == "." || strings.HasPrefix(loc.Path, m.Path+"/")) && (best.Path == "" || best.Path == "." || len(m.Path) > len(best.Path)) {
+				best = m
+			}
+		}
+		if best.Name != "" {
+			name = path.Base(best.Name)
+			if len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
+				name = path.Base(path.Dir(best.Name))
+			}
+		}
+		if name == "" && repo.Path != "" && repo.Path != "." {
+			name = path.Base(repo.Path)
+		}
+		if name == "" && loc.Root >= 0 && loc.Root < len(b.graph.Roots) {
+			name = path.Base(b.graph.Roots[loc.Root])
+		}
+	}
+	if rpc != "" && (name == "" || name == b.serviceLane) {
+		if j := strings.LastIndex(rpc, "."); j > 0 {
+			return rpc[:j]
+		}
+	}
+	if name == "" {
+		return "入口服务"
+	}
+	return name
+}
+
+func (f *BusinessFlow) markTransfers() {
+	for i, e := range f.Edges {
+		a, b := f.Nodes[e.From-1], f.Nodes[e.To-1]
+		f.Edges[i].Transfer = ""
+		if a.ServiceLane == "" || b.ServiceLane == "" || a.ServiceLane == b.ServiceLane {
+			continue
+		}
+		if a.RPC != "" && a.Callee == b.ServiceLane {
+			f.Edges[i].Transfer = "call"
+		} else {
+			f.Edges[i].Transfer = "return"
+		}
+	}
+}
+
 func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 	if resource := b.resources[dbSite{b.id, c.Lparen}]; resource != nil {
 		r := *resource
@@ -711,11 +770,19 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 			kind = "gRPC"
 		}
 		before := len(b.Nodes)
+		caller := b.serviceLane
+		callee := ""
+		if e.RPC != "" {
+			callee = b.serviceName(e.To, e.RPC)
+			b.serviceLane = callee
+		}
 		b.arguments = append(b.arguments, c.Args)
 		entry := b.function(e.To, next)
 		b.arguments = b.arguments[:len(b.arguments)-1]
+		b.serviceLane = caller
 		start := b.node(c, kind, title, entry)
 		b.Nodes[start-1].RPC = e.RPC
+		b.Nodes[start-1].Callee = callee
 		b.Nodes[start-1].Candidate = e.Candidate
 		if len(calls) > 1 {
 			loc := b.graph.Nodes[e.To]
@@ -801,7 +868,7 @@ func (b *flowFrame) test(e ast.Expr, text string, yes, no int) int {
 				for i := len(rows) - 2; i >= 0; i-- {
 					row := rows[i]
 					label := strings.SplitN(row.Kind, " · ", 2)[0]
-					b.Nodes = append(b.Nodes, FlowNode{ID: len(b.Nodes) + 1, Lane: "业务判断", Function: id, Line: row.Line, EndLine: row.EndLine, Kind: "判断", Text: "是否满足：" + label})
+					b.Nodes = append(b.Nodes, FlowNode{ServiceLane: b.serviceLane, ID: len(b.Nodes) + 1, Lane: "业务判断", Function: id, Line: row.Line, EndLine: row.EndLine, Kind: "判断", Text: "是否满足：" + label})
 					node := len(b.Nodes)
 					b.link(node, dest(row.Text), "是")
 					b.link(node, start, "否")

@@ -42,6 +42,7 @@ export function stageView(g, open = 0) {
           ? ""
           : e.Label,
     };
+    if (e.Transfer) link.Transfer = e.Transfer;
     const key = JSON.stringify(link);
     if (!seen.has(key)) edges.push(link);
     seen.add(key);

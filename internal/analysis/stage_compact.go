@@ -34,7 +34,7 @@ func (f *BusinessFlow) compactStages() {
 			for j, e := range out[tail] {
 				x := f.Nodes[e.To-1]
 				join := out[tail][1-j].To
-				if e.Label != "是" || x.Kind != "业务处理" || in[x.ID] != 1 || groups[x.ID] != 0 || len(out[x.ID]) != 1 || out[x.ID][0].To != join || join == v.ID {
+				if x.ServiceLane != v.ServiceLane || e.Label != "是" || x.Kind != "业务处理" || in[x.ID] != 1 || groups[x.ID] != 0 || len(out[x.ID]) != 1 || out[x.ID][0].To != join || join == v.ID {
 					continue
 				}
 				absorb(x)
@@ -51,7 +51,7 @@ func (f *BusinessFlow) compactStages() {
 		for len(out[tail]) == 1 {
 			next := out[tail][0].To
 			x := f.Nodes[next-1]
-			if groups[next] != 0 || in[next] != 1 || out[tail][0].Label != "" {
+			if x.ServiceLane != v.ServiceLane || groups[next] != 0 || in[next] != 1 || out[tail][0].Label != "" {
 				break
 			}
 			switch {
@@ -133,7 +133,7 @@ func (f *BusinessFlow) foldOutcomes() {
 			edges := out[a.ID]
 			if len(edges) == 1 && edges[0].Label == "" {
 				b := f.Nodes[edges[0].To-1]
-				if b.ID <= a.ID || in[b.ID] != 1 || len(out[b.ID]) != 1 || b.Resource != nil || b.Database != nil {
+				if b.ServiceLane != a.ServiceLane || b.ID <= a.ID || in[b.ID] != 1 || len(out[b.ID]) != 1 || b.Resource != nil || b.Database != nil {
 					continue
 				}
 				if (a.Resource != nil || a.Database != nil) && (b.Kind == "返回结果" || b.Kind == "业务处理" && len([]rune(b.Text)) < 24) {
@@ -155,7 +155,7 @@ func (f *BusinessFlow) foldOutcomes() {
 				continue
 			}
 			local := func(v FlowNode) bool {
-				return v.ID > a.ID && in[v.ID] == 1 && (v.Kind == "返回结果" || v.Kind == "业务处理" || v.Kind == "条件处理" || v.Kind == "异常")
+				return v.ServiceLane == a.ServiceLane && v.ID > a.ID && in[v.ID] == 1 && (v.Kind == "返回结果" || v.Kind == "业务处理" || v.Kind == "条件处理" || v.Kind == "异常")
 			}
 			cond := conditionLabel(a.Text)
 			switch {

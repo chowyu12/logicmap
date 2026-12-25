@@ -36,7 +36,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 					continue
 				}
 				v := f.Nodes[e.To-1]
-				if v.Resource != nil || v.Database != nil || stage[e.To] != 0 || v.Kind == "gRPC" || v.Kind == "候选" || v.Kind == "返回" || v.Kind == "待核实" || len(out[e.To]) == 0 {
+				if v.ServiceLane != f.Nodes[head-1].ServiceLane || v.Resource != nil || v.Database != nil || stage[e.To] != 0 || v.Kind == "gRPC" || v.Kind == "候选" || v.Kind == "返回" || v.Kind == "待核实" || len(out[e.To]) == 0 {
 					return nil
 				}
 				ids = append(ids, e.To)
@@ -65,7 +65,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 				ids = body
 				exit := out[first.ID][1].To
 				v := f.Nodes[exit-1]
-				if v.Kind == "返回" && v.Text == "响应" && len(in[exit]) == 1 && v.Function == first.Function && stage[exit] == 0 {
+				if v.ServiceLane == first.ServiceLane && v.Kind == "返回" && v.Text == "响应" && len(in[exit]) == 1 && v.Function == first.Function && stage[exit] == 0 {
 					ids = append(ids, exit)
 				}
 			}
@@ -80,6 +80,9 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 					break
 				}
 				v := f.Nodes[id-1]
+				if v.ServiceLane != first.ServiceLane {
+					break
+				}
 				if first.Kind == "业务处理" && f.Nodes[tail-1].Kind == "业务处理" {
 					_, action, _ := strings.Cut(v.Text, " · ")
 					if v.Kind == "gRPC" && strings.EqualFold(action, first.Text) {
@@ -101,7 +104,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 				ids = append(ids, id)
 			}
 		}
-		node := FlowNode{Service: first.Service, Lane: first.Lane, Resource: first.Resource, EndLine: first.EndLine, Database: first.Database, ID: len(result.Nodes) + 1, Function: first.Function, Line: first.Line, SourceID: first.SourceID, Steps: ids}
+		node := FlowNode{ServiceLane: first.ServiceLane, Service: first.Service, Lane: first.Lane, Resource: first.Resource, EndLine: first.EndLine, Database: first.Database, ID: len(result.Nodes) + 1, Function: first.Function, Line: first.Line, SourceID: first.SourceID, Steps: ids}
 		var steps []FlowNode
 		for _, id := range ids {
 			stage[id] = node.ID
@@ -109,6 +112,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 			node.Candidate = node.Candidate || v.Candidate
 			if v.RPC != "" {
 				node.RPC = v.RPC
+				node.Callee = v.Callee
 			}
 			if node.Origin == "" {
 				node.Origin = v.Origin
@@ -162,7 +166,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 		if result.Nodes[a-1].Kind == "批量处理" {
 			label = ""
 		}
-		link := FlowLink{a, b, label}
+		link := FlowLink{From: a, To: b, Label: label}
 		if !seenLinks[link] {
 			seenLinks[link] = true
 			result.Edges = append(result.Edges, link)
@@ -170,6 +174,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 	}
 	result.compactStages()
 	result.foldOutcomes()
+	result.markTransfers()
 	return result
 }
 

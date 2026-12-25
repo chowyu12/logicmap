@@ -11,11 +11,13 @@ function renderWorkflow() {
         From: ID,
         To: +link.hash.slice(2),
         Label: link.dataset.label,
+        Transfer: link.dataset.transfer,
       });
     }
     return {
       ID,
       Kind: article.dataset.kind,
+      ServiceLane: article.dataset.service,
       Resource: article.dataset.external === "true",
     };
   });
@@ -88,13 +90,13 @@ function renderWorkflow() {
     svg.append(el);
     return el;
   };
-  paths.forEach(({ points, x, y }, i) => {
-    const label = edges[i].Label;
+  paths.forEach(({ points, x, y, label, color }, i) => {
     draw("polyline", {
       points: points.map((p) => p.x + "," + p.y).join(" "),
       fill: "none",
-      stroke: "#8294ad",
-      "stroke-width": 1.7,
+      stroke: color || "#8294ad",
+      "stroke-dasharray": edges[i].Transfer === "return" ? "6 4" : "none",
+      "stroke-width": color ? 2.6 : 1.7,
       "marker-end": "url(#arrow)",
     });
     if (label)
@@ -106,7 +108,7 @@ function renderWorkflow() {
         stroke: "white",
         "stroke-width": 5,
         "paint-order": "stroke",
-        fill: "#2856a5",
+        fill: color || "#2856a5",
       }).textContent = label;
   });
 }

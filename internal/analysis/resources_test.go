@@ -111,3 +111,59 @@ func TestBatchWrapperAndSingleRecord(t *testing.T) {
 		t.Fatal(names)
 	}
 }
+
+func TestRPCServiceLanes(t *testing.T) {
+	roots, _ := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"routes.go": `package web
+ func mount(r Router){r.GET("/catalog",Direct)}`})
+	writeFixture(t, roots[2], map[string]string{"deep/impl.go": `package business
+ type Executor struct{}
+ func New()*Executor{return &Executor{}}
+ func(e *Executor)Read(){if blocked{return};redis.Get(ctx,"catalog")}
+ `})
+	g, err := Trace(roots, TraceOptions{HTTPMethod: "GET", URL: "/catalog", Logic: true, Repo: -1, Depth: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := g.Flow.CoreFlow()
+	for _, f := range []*BusinessFlow{g.Flow, core, core.StageFlow(g.API)} {
+		calls, returns := 0, 0
+		for _, n := range f.Nodes {
+			if n.ServiceLane != "web" && n.ServiceLane != "worker" {
+				t.Fatalf("unexpected lane %+v", n)
+			}
+			if n.Resource != nil && n.ServiceLane != "worker" {
+				t.Fatal(n)
+			}
+			if n.RPC != "" && (n.Callee != "worker" || n.ServiceLane != "web") {
+				t.Fatal(n)
+			}
+		}
+		for _, e := range f.Edges {
+			a, b := f.Nodes[e.From-1], f.Nodes[e.To-1]
+			if a.ServiceLane == b.ServiceLane {
+				if e.Transfer != "" {
+					t.Fatal(e)
+				}
+				continue
+			}
+			switch e.Transfer {
+			case "call":
+				if a.RPC != "demo.Catalog.Read" || b.ServiceLane != "worker" {
+					t.Fatal(a, b)
+				}
+				calls++
+			case "return":
+				if b.ServiceLane != "web" {
+					t.Fatal(a, b)
+				}
+				returns++
+			default:
+				t.Fatal(e)
+			}
+		}
+		if calls != 1 || returns == 0 {
+			t.Fatalf("calls %d returns %d %+v", calls, returns, f.Edges)
+		}
+	}
+}
