@@ -16,6 +16,9 @@ type BusinessFlow struct {
 	Partial bool
 }
 type FlowNode struct {
+	SourceID           int        `json:",omitempty"`
+	Details            []FlowNode `json:",omitempty"`
+	resume             int
 	ID, Function, Line int
 	Kind, Text         string
 	Candidate          bool
@@ -144,6 +147,9 @@ func (b *flowBuilder) compact() {
 			e.To = ids[e.To]
 			edges = append(edges, e)
 		}
+	}
+	for i := range nodes {
+		nodes[i].resume = ids[nodes[i].resume]
 	}
 	b.Nodes, b.Edges, b.Entry = nodes, edges, 1
 }
@@ -378,7 +384,10 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 				if result := b.inline(c, next); result != next {
 					return b.callsInArgs(c, result)
 				}
-				if b.quiet(c) {
+				if b.logCall(c) {
+					return b.callsInArgs(c, b.node(s, "日志", "记录日志 · "+shortName(c.Fun), next))
+				}
+				if quiet(c) {
 					return b.callsInArgs(c, next)
 				}
 				if ident(c.Fun) == "make" {
@@ -406,7 +415,10 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 			if result := b.inline(c, next); result != next {
 				return b.callsInArgs(c, result)
 			}
-			if b.quiet(c) {
+			if b.logCall(c) {
+				return b.callsInArgs(c, b.node(s, "日志", "记录日志 · "+shortName(c.Fun), next))
+			}
+			if quiet(c) {
 				return b.callsInArgs(c, next)
 			}
 			return b.callsInArgs(c, b.node(s, "处理", b.phrase(c), next))
@@ -434,11 +446,12 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 	return b.callsIn(st, b.node(st, "处理", b.raw(st), next))
 }
 
-func (b *flowFrame) quiet(c *ast.CallExpr) bool {
+func (b *flowFrame) logCall(c *ast.CallExpr) bool {
 	name := shortName(c.Fun)
-	if isLog(name) && strings.Contains(strings.ToLower(b.raw(c.Fun)), "log") {
-		return true
-	}
+	return (isLog(name) || name == "Println" || name == "Printf" || name == "Print") && strings.Contains(strings.ToLower(b.raw(c.Fun)), "log")
+}
+func quiet(c *ast.CallExpr) bool {
+	name := shortName(c.Fun)
 	return strings.HasPrefix(name, "New") && len([]rune(name)) > 3 && []rune(name)[3] >= 'A' && []rune(name)[3] <= 'Z'
 }
 func (b *flowFrame) callsInArgs(c *ast.CallExpr, next int) int {
@@ -479,9 +492,13 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 			title = e.RPC + " · " + title
 			kind = "gRPC"
 		}
+		before := len(b.Nodes)
 		entry := b.function(e.To, next)
 		start := b.node(c, kind, title, entry)
 		b.Nodes[start-1].Candidate = e.Candidate
+		if kind == "业务处理" && validationCall(shortName(c.Fun)) && !slices.ContainsFunc(b.Nodes[before:start-1], func(n FlowNode) bool { return n.Kind == "gRPC" || n.Kind == "候选" || n.Kind == "待核实" }) {
+			b.Nodes[start-1].resume = next
+		}
 		starts = append(starts, start)
 	}
 	if len(starts) == 0 {
@@ -563,6 +580,14 @@ func (b *flowBuilder) containsDispatch(id int) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func validationCall(name string) bool {
+	switch strings.ToLower(name) {
+	case "validaterequest", "validateinput", "validateparams", "validateparameters", "checkparams", "bindrequest", "parserequest", "validatereq":
+		return true
 	}
 	return false
 }

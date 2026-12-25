@@ -159,3 +159,27 @@
 .business #evidence .flowTitle small {
   color: #56627b;
 }
+.flowTools .flowSwitch {
+  color: #285bcc;
+  background: #edf3ff;
+  white-space: nowrap;
+}
+.bizNode .flowBadge {
+  margin: 6px 0 0;
+  padding-top: 5px;
+  border-top: 1px solid #6582af33;
+  color: #315eaf;
+  font-weight: 500;
+}
+.flowDetails {
+  margin: 9px 0;
+}
+.flowDetails summary {
+  cursor: pointer;
+  color: #2456bd;
+  font-weight: 600;
+}
+.flowDetails[open] {
+  max-height: 36vh;
+  overflow: auto;
+}

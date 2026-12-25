@@ -1,5 +1,5 @@
 import { openCallers } from "./callers.js";
-import { openTrace } from "./trace.js";
+import { openTrace, resetTraces } from "./trace.js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   createIcons,
@@ -146,6 +146,7 @@ export function change(action = "open", index = 0) {
   return perform(async () => {
     const result = await invoke("workspace", { action, index });
     if (!result) return;
+    resetTraces();
     const [roots, json] = result;
     if (!json) {
       ws = null;

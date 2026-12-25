@@ -6,10 +6,19 @@ import (
 	"strings"
 )
 
+type registrationSite struct {
+	method *method
+	call   *ast.CallExpr
+	name   string
+}
+
 func (r *resolver) discover() {
+	r.pending = map[Location][]registrationSite{}
 	// Use the standard grpc.ServiceDesc, including streaming methods. No directory or framework convention.
 	for _, f := range r.special {
-		r.load(f.unit)
+		if !r.parseSource(f) {
+			continue
+		}
 		for _, decl := range f.tree.Decls {
 			d, ok := decl.(*ast.GenDecl)
 			if !ok {
@@ -58,15 +67,19 @@ func (r *resolver) discover() {
 		}
 	}
 	for _, f := range r.special {
+		if f.tree == nil {
+			continue
+		}
 		for _, d := range f.tree.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || !strings.Contains(f.text(fn.Body), "Register") {
 				continue
 			}
-			r.walk(&method{src: f, decl: fn}, func(n ast.Node, vars env) {
+			m := &method{src: f, decl: fn}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok || len(call.Args) < 2 {
-					return
+					return true
 				}
 				name := ident(call.Fun)
 				units := []*unit{f.unit}
@@ -75,7 +88,7 @@ func (r *resolver) discover() {
 					units = r.imports(f, ident(sel.X))
 				}
 				if !strings.HasPrefix(name, "Register") || !strings.HasSuffix(name, "Server") {
-					return
+					return true
 				}
 				client := strings.TrimSuffix(strings.TrimPrefix(name, "Register"), "Server") + "Client"
 				for _, u := range units {
@@ -83,17 +96,33 @@ func (r *resolver) discover() {
 					if !ok {
 						continue
 					}
-					values := r.infer(f, call.Args[1], vars, 0)
-					for _, t := range values {
-						for _, v := range r.concrete(t) {
-							reg := registration{v, f.loc(call, name)}
-							if !slices.Contains(r.bindings[s.loc], reg) {
-								r.bindings[s.loc] = append(r.bindings[s.loc], reg)
-							}
-						}
-					}
+					r.pending[s.loc] = append(r.pending[s.loc], registrationSite{m, call, name})
 				}
+				return true
 			})
 		}
 	}
+}
+
+// Resolving registration arguments loads constructors and their packages.
+// Defer that work until the trace actually reaches the corresponding client.
+func (r *resolver) registrations(loc Location) []registration {
+	for _, site := range r.pending[loc] {
+		r.walk(site.method, func(n ast.Node, vars env) {
+			if n != site.call {
+				return
+			}
+			f := site.method.src
+			for _, t := range r.infer(f, site.call.Args[1], vars, 0) {
+				for _, v := range r.concrete(t) {
+					reg := registration{v, f.loc(site.call, site.name)}
+					if !slices.Contains(r.bindings[loc], reg) {
+						r.bindings[loc] = append(r.bindings[loc], reg)
+					}
+				}
+			}
+		})
+	}
+	delete(r.pending, loc)
+	return r.bindings[loc]
 }

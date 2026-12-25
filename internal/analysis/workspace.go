@@ -137,6 +137,18 @@ func Index(paths []string) (Workspace, error) { return index(paths, nil) }
 type sourceVisitor func(root, repo int, path, pkg string, src []byte, file *ast.File) *unit
 
 func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
+	return indexScope(paths, visitSource, nil)
+}
+
+// Tracing a selected entry needs imports from the entire workspace, but
+// route declarations only from the selected repository.
+func indexScope(paths []string, visitSource sourceVisitor, target *TraceOptions) (Workspace, error) {
+	type deferredFile struct {
+		repo     int
+		rel, pkg string
+		data     []byte
+	}
+	var deferred []deferredFile
 	w := Workspace{Version: 1}
 	api := newAPIIndex()
 	var cache cachePlan
@@ -215,12 +227,20 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 			if s.modRoot != "" {
 				module = relative(root, s.modRoot)
 			}
+			routes := target == nil || target.HTTPMethod != "" && (target.Repo < 0 || target.Repo == id)
 			if filepath.Ext(p) == ".api" {
+				if !routes {
+					return nil
+				}
 				api.contract(ri, id, rel, module, b)
 				return nil
 			}
 			fs := token.NewFileSet()
-			f, e := parser.ParseFile(fs, rel, b, parser.SkipObjectResolution|parser.ParseComments)
+			mode := parser.SkipObjectResolution | parser.ParseComments
+			if !routes {
+				mode = parser.SkipObjectResolution | parser.ImportsOnly
+			}
+			f, e := parser.ParseFile(fs, rel, b, mode)
 			if e != nil {
 				warn(fmt.Sprintf("%d/%s", ri, e))
 				return nil
@@ -235,7 +255,11 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 				}
 				packages[pkg][id] = true
 			}
-			api.goFile(ri, id, rel, module, pkg, fs, f)
+			if routes {
+				api.goFile(ri, id, rel, module, pkg, fs, f)
+			} else if target.HTTPMethod != "" && pkg != "" {
+				deferred = append(deferred, deferredFile{id, rel, pkg, b})
+			}
 			var u *unit
 			if visitSource != nil {
 				u = visitSource(ri, id, rel, pkg, b, f)
@@ -248,22 +272,34 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 					}
 				}
 			}
-			file := IndexedFile{Repo: id, Path: rel, Package: f.Name.Name, Generated: ast.IsGenerated(f)}
-			if s.modRoot != "" {
-				file.ModulePath = relative(root, s.modRoot)
+			if !routes {
+				return nil
 			}
-			pos := func(p token.Pos) token.Position { return fs.PositionFor(p, false) }
-			text := func(n ast.Node) string { return string(b[pos(n.Pos()).Offset:pos(n.End()).Offset]) }
-			for _, d := range f.Decls {
-				if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
-					file.Symbols = append(file.Symbols, Symbol{functionName(fn, text), pos(fn.Pos()).Line})
-				}
-			}
+			file := indexedFile(id, rel, module, b, fs, f)
 			w.Files = append(w.Files, file)
 			return nil
 		}
 		if err := walk(root, dir, visit, warn); err != nil {
 			return w, err
+		}
+	}
+	// A route can directly import a handler from another repository.
+	if len(deferred) > 0 {
+		needed := map[string]bool{}
+		for _, a := range api.routes {
+			if a.Path == target.URL && strings.EqualFold(a.Method, target.HTTPMethod) {
+				needed[a.importPath] = true
+			}
+		}
+		for _, d := range deferred {
+			if !needed[d.pkg] {
+				continue
+			}
+			fs := token.NewFileSet()
+			if f, e := parser.ParseFile(fs, d.rel, d.data, parser.SkipObjectResolution); e == nil {
+				api.packages[d.pkg] = appendUniqueDir(api.packages[d.pkg], packageDir{d.repo, filepath.ToSlash(filepath.Dir(d.rel))})
+				w.Files = append(w.Files, indexedFile(d.repo, d.rel, "", d.data, fs, f))
+			}
 		}
 	}
 	api.finish(&w)
@@ -308,4 +344,23 @@ func index(paths []string, visitSource sourceVisitor) (Workspace, error) {
 		return -1
 	})
 	return w, nil
+}
+
+func appendUniqueDir(dirs []packageDir, item packageDir) []packageDir {
+	if !slices.Contains(dirs, item) {
+		return append(dirs, item)
+	}
+	return dirs
+}
+func indexedFile(id int, rel, module string, b []byte, fs *token.FileSet, f *ast.File) IndexedFile {
+	file := IndexedFile{Repo: id, Path: rel, Package: f.Name.Name, Generated: ast.IsGenerated(f)}
+	file.ModulePath = module
+	pos := func(p token.Pos) token.Position { return fs.PositionFor(p, false) }
+	text := func(n ast.Node) string { return string(b[pos(n.Pos()).Offset:pos(n.End()).Offset]) }
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+			file.Symbols = append(file.Symbols, Symbol{functionName(fn, text), pos(fn.Pos()).Line})
+		}
+	}
+	return file
 }

@@ -14,6 +14,30 @@ layer.id = "trace";
 document.body.append(layer);
 const q = (s) => layer.querySelector(s);
 let generation = 0;
+// Scope memoized results to the current workspace snapshot. Coalesce
+// double clicks, evict failures, and bound retained source excerpts.
+const traces = new Map();
+export function resetTraces() {
+  traces.clear();
+  close();
+}
+function loadTrace(command, entry) {
+  const key = JSON.stringify([command, entry]);
+  if (traces.has(key)) return traces.get(key);
+  const request = invoke(command, entry)
+    .then((json) => {
+      if (json.length > 4000000 && traces.get(key) === request)
+        traces.delete(key);
+      return JSON.parse(json);
+    })
+    .catch((error) => {
+      if (traces.get(key) === request) traces.delete(key);
+      throw error;
+    });
+  if (traces.size >= 8) traces.delete(traces.keys().next().value);
+  traces.set(key, request);
+  return request;
+}
 function close() {
   generation++;
   layer.replaceChildren();
@@ -39,12 +63,14 @@ export async function openTrace(entry) {
   layer.innerHTML = `<header><strong>调用链</strong><button>返回${fromAPI ? "API 详情" : "函数图"}</button></header><p>正在本地解析工作区中的函数、客户端和服务注册…</p>`;
   q("button").onclick = close;
   try {
-    const graph = JSON.parse(
-      await invoke(fromAPI ? "trace_api" : "trace_calls", entry),
-    );
+    const graph = await loadTrace(fromAPI ? "trace_api" : "trace_calls", entry);
     if (id === generation) render(graph);
   } catch (error) {
-    if (id === generation) q("p").textContent = String(error);
+    if (id === generation) {
+      const message = document.createElement("p");
+      message.textContent = String(error);
+      layer.replaceChildren(q("header"), message);
+    }
   }
 }
 function render(g) {
@@ -68,6 +94,13 @@ function render(g) {
   for (const gap of g.Gaps || []) gapsByNode[gap.From].push(gap);
   let view = g.Flow ? "flow" : "logic";
   let overview = true;
+  let flow = g.CoreFlow || g.Flow,
+    selectedStep = 1;
+  function showFlow(target, id) {
+    flow = target;
+    selectedStep = id;
+    draw();
+  }
   function logicPanel(idx) {
     const ids = overview ? [...g.Overview] : [idx];
     if (!overview)
@@ -195,7 +228,7 @@ function render(g) {
     all = !rpc.length;
   layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${g.Truncated ? " · 已截断" : ""}</small><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
- <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small>静态推断</small></div><div id="steps"></div></div>
+ <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
   function menu() {
     const term = q("input").value.trim().toLowerCase();
@@ -236,22 +269,44 @@ function render(g) {
     if (view !== "flow") q("#steps").onclick = null;
     if (view === "flow") {
       if (!preserve) {
-        const init = businessChart(q("#steps"), g, (item, links, focus) => {
-          goto(parents.get(item.Function), true);
-          const panel = q("#evidence");
-          panel.insertAdjacentHTML(
-            "afterbegin",
-            `<div class="flowTitle ${flowHue(item.Kind)}"><span>步骤 ${item.ID} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
+        const init = businessChart(
+          q("#steps"),
+          flow,
+          selectedStep,
+          g.Flow.Nodes.length,
+          (id) => {
+            if (flow === g.CoreFlow)
+              showFlow(g.Flow, flow.Nodes[id - 1].SourceID);
+            else
+              showFlow(
+                g.CoreFlow,
+                g.CoreFlow.Nodes.find(
+                  (n) =>
+                    n.SourceID === id || n.Details?.some((d) => d.ID === id),
+                )?.ID || 1,
+              );
+          },
+          (item, links, focus, expand) => {
+            selectedStep = item.ID;
+            goto(parents.get(item.Function), true);
+            const panel = q("#evidence");
+            panel.insertAdjacentHTML(
+              "afterbegin",
+              `<div class="flowTitle ${flowHue(item.Kind)}"><span>步骤 ${item.ID} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
+         ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
          <small>${links.length ? "接下来" : "当前路径结束"}</small>
-         ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(g.Flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
-          );
-          for (const button of panel.querySelectorAll("[data-jump]"))
-            button.onclick = () => focus(+button.dataset.jump);
-          panel.querySelector("[data-source]").textContent = "查看对应源码";
-          const src = panel.querySelector("[data-source]"),
-            load = src.onclick;
-          src.onclick = () => highlight(item.Line, load);
-        });
+         ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
+            );
+            for (const button of panel.querySelectorAll("[data-detail]"))
+              button.onclick = () => showFlow(g.Flow, +button.dataset.detail);
+            for (const button of panel.querySelectorAll("[data-jump]"))
+              button.onclick = () => focus(+button.dataset.jump);
+            panel.querySelector("[data-source]").textContent = "查看对应源码";
+            const src = panel.querySelector("[data-source]"),
+              load = src.onclick;
+            src.onclick = () => highlight(item.Line, load);
+          },
+        );
         init();
         return;
       }

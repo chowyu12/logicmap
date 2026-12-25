@@ -56,3 +56,27 @@ func TestFlowExport(t *testing.T) {
 		t.Fatal("unescaped Mermaid label")
 	}
 }
+
+func TestFlowModes(t *testing.T) {
+	for _, op := range [][]string{{"api", "trace", "POST", "/orders"}, {"trace", "-func", "CreateOrder"}} {
+		var b bytes.Buffer
+		if err := run(append(op, "-flow-html", "."), &b); err != nil || !strings.Contains(b.String(), "<details>") || !strings.Contains(b.String(), "库存不足") {
+			t.Fatal(err, b.String())
+		}
+		var sizes []int
+		for _, mode := range []string{"-flow", "-flow-full"} {
+			b.Reset()
+			if err := run(append(op, mode, "-json", "."), &b); err != nil {
+				t.Fatal(err)
+			}
+			var g analysis.CallGraph
+			if err := json.Unmarshal(b.Bytes(), &g); err != nil || g.Flow == nil {
+				t.Fatal(err)
+			}
+			sizes = append(sizes, len(g.Flow.Nodes))
+		}
+		if sizes[0] >= sizes[1] {
+			t.Fatal(sizes)
+		}
+	}
+}

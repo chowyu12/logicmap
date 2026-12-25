@@ -14,6 +14,8 @@ import (
 func trace(args []string, w io.Writer) error {
 	flags := flag.NewFlagSet("trace", flag.ContinueOnError)
 	var o analysis.TraceOptions
+	var format flowFormat
+	format.bind(flags)
 	flow := flags.Bool("flow", false, "导出中文业务流程图（Mermaid，搭配 -json 输出结构化图）")
 	flags.BoolVar(&o.Logic, "logic", false, "整理实现逻辑")
 	flags.BoolVar(&o.CacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
@@ -33,6 +35,10 @@ func trace(args []string, w io.Writer) error {
 	if *jsonMode && *rpc != "" {
 		return fmt.Errorf("-rpc 用于文本路径，-json 输出完整调用图，请分别使用")
 	}
+	if format.html && (format.full || *jsonMode) {
+		return fmt.Errorf("-flow-html 不能与 -json 或 -flow-full 同用")
+	}
+	*flow = *flow || format.full || format.html
 	if *flow && *rpc != "" {
 		return fmt.Errorf("-flow 不能与 -rpc 同用")
 	}
@@ -41,10 +47,7 @@ func trace(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *flow && !*jsonMode {
-		return writeFlow(w, g)
-	}
-	return writeGraph(w, g, *jsonMode, *rpc)
+	return format.output(w, g, *flow, *jsonMode, *rpc)
 }
 func writeGraph(w io.Writer, g analysis.CallGraph, jsonMode bool, rpc string) error {
 	if jsonMode {

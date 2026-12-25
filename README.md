@@ -239,17 +239,27 @@ go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|Tes
 
 ### 业务流程图
 
-在 API 详情里点「追踪调用链」，默认打开一张中文流程图。从入口沿箭头阅读，遇到判断时可以分别走「是」「否」两条路径。例如，请求校验失败后可能直接写入错误响应，校验通过后才会调用下游服务。已解析的 gRPC 调用会在调用位置展开服务端处理，服务端返回后接回调用方的后续步骤。
+在 API 详情里点「追踪调用链」，默认显示中文核心流程，保留主要操作、关键判断、跨服务调用和返回结果。参数校验、日志和常规错误处理折叠在相关步骤下。从入口沿箭头阅读，遇到判断时可以分别走「是」「否」两条路径。例如，库存不足会保留为业务结果，校验失败时写入的错误响应可展开查看。已解析的 gRPC 调用会在调用位置展开服务端处理，服务端返回后接回调用方的后续步骤。
+
+点击带「＋」的节点可在右侧展开细节。再点具体步骤，完整图会定位到该步骤。工具栏的「展开全部」和「仅看核心」可来回切换。核心图省略了部分分支，核实异常路径时请使用完整图。
 
 拖动画布可以平移，用「全图」查看分支分布，再用阶段菜单跳到目标步骤。选中节点后，右侧显示可继续的路径、所属函数和源码位置。需要查看辅助函数时可切换到「调用树」。
 
 ```sh
 ./bin/logicmap api trace POST /orders -flow . > orders.mmd
+./bin/logicmap api trace POST /orders -flow-full . > orders-full.mmd
+./bin/logicmap api trace POST /orders -flow-html . > orders.html
 ./bin/logicmap api trace POST /orders -flow -json . > flow.json
 ./bin/logicmap trace -func CreateOrder -flow .
 ```
 
-`-flow` 输出 Mermaid，可直接放进 Markdown 的 mermaid 代码块。可以在命令末尾指定多个目录。`-flow` 与 `-rpc` 不能同时使用。加上 `-json` 后，`Flow.Entry` 是入口编号，`Flow.Nodes` 的 ID 从 1 开始，`Flow.Edges` 用 From、To 和 Label 表示流向与条件。每一步的 Function 是外层 Nodes 数组从 0 开始的下标，Line 指向源码行。
+`-flow` 输出核心流程的 Mermaid 文本，`-flow-full` 保留完整分支。`-flow-html` 导出可离线打开的步骤卡片，点击细节行可展开，点击分支可跳转。三种模式均适用于 API 和函数入口。
+
+`-flow -json` 的 `Flow` 为核心图，节点的 `SourceID` 对应完整图中的步骤编号，`Details` 列出折叠的步骤。要读取全部连线，使用 `-flow-full -json`。若需在一次分析里同时获取两张图，可使用 `-logic -json`，其中 `Flow` 为完整图，`CoreFlow` 为核心图。
+
+指定 `-repo` 后只扫描目标仓库的路由，跨仓库函数和 gRPC 服务注册仍会按需解析。App 在内存中最多保留 8 次追踪结果，切换工作区或刷新索引时清空。**修改源码后，请刷新工作区索引再追踪。** CLI 每次运行都会重新读取文件。
+
+可以在命令末尾指定多个目录。`-flow` 与 `-rpc` 不能同时使用。加上 `-json` 后，`Flow.Entry` 是入口编号，`Flow.Nodes` 的 ID 从 1 开始，`Flow.Edges` 用 From、To 和 Label 表示流向与条件。每一步的 Function 是外层 Nodes 数组从 0 开始的下标，Line 指向源码行。
 
 流程图根据 Go 语法、命名和注释静态整理，优先展开通往 gRPC 的路径与主要业务判断，部分辅助调用会收起。遇到无法确定的业务词会保留原名。候选实现需要核实，图中可能包含运行时不会走到的分支。遇到递归、复杂跳转、调用图截断或达到约 1200 个节点的展开预算时，`Flow.Partial` 会提示流程不完整。即使没有截断，动态调用也可能遗漏。导出内容可能包含源码字面量，分享前请检查。
 

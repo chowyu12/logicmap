@@ -23,18 +23,29 @@ const hue = (k) =>
     待核实: "red",
   })[k] || "slate";
 
-export function businessChart(host, g, onPick) {
-  const { Nodes, Edges, Entry, Partial } = g.Flow;
+function detailLabel(steps) {
+  const labels = [];
+  if (steps.some((s) => /校验|解析请求参数|参数无效/.test(s.Text)))
+    labels.push("校验");
+  if (steps.some((s) => s.Kind === "日志")) labels.push("日志");
+  if (steps.some((s) => s.Kind === "异常" || s.Text === "上一步是否出错"))
+    labels.push("异常");
+  return labels.join("、") || "细节";
+}
+
+export function businessChart(host, flow, initial, total, switchFlow, onPick) {
+  const { Nodes, Edges, Entry, Partial } = flow;
   const links = Nodes.map(() => []);
   for (const e of Edges || []) links[e.From - 1].push(e);
   const jumps = Nodes.filter((n) =>
     ["入口", "业务处理", "gRPC", "判定规则", "统计", "结束"].includes(n.Kind),
   );
   host.innerHTML = `<div class="flowTools">
+ <button class="flowSwitch" data-toggle title="切换核心和完整流程">${Nodes[0].SourceID ? "展开全部" : "仅看核心"}</button>
  <select aria-label="定位流程阶段">${jumps.map((n) => `<option value="${n.ID}">${n.ID} · ${esc(n.Kind)}　${esc(n.Text)}</option>`).join("")}</select>
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
- <div class="flowInfo">${Nodes.length} 个步骤 · ${Nodes.filter((n) => n.Kind === "判断").length} 个判断 · ${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
+ <div class="flowInfo">${Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${Nodes.filter((n) => n.Kind === "判断").length} 个判断 · ${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
     paper = q(".flowPaper"),
     space = q(".flowSpace"),
@@ -53,7 +64,7 @@ export function businessChart(host, g, onPick) {
     .setDefaultEdgeLabel(() => ({}));
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)}" data-node="${n.ID}"><span>${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}<i>L${n.Line}</i></span><b>${esc(n.Text)}</b></button>`,
+      `<button class="bizNode ${hue(n.Kind)}" data-node="${n.ID}"><span>${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}<i>L${n.Line}</i></span><b>${esc(n.Text)}</b>${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)
@@ -112,7 +123,7 @@ export function businessChart(host, g, onPick) {
       paper.scrollTop = y * scale - paper.clientHeight / 2;
     }
   }
-  function focus(id, move = true, notify = true) {
+  function focus(id, move = true, notify = true, expand = false) {
     active = id;
     const n = Nodes[id - 1],
       p = graph.node(String(id));
@@ -128,14 +139,15 @@ export function businessChart(host, g, onPick) {
         +line.dataset.from === id || +line.dataset.to === id,
       );
     if (jumps.includes(n)) select.value = String(id);
-    if (notify) onPick(n, links[id - 1], focus);
+    if (notify) onPick(n, links[id - 1], focus, expand);
   }
   select.onchange = () => focus(+select.value);
   host.onclick = (e) => {
     const b = e.target.closest("button");
     if (!b) return;
+    if (b.hasAttribute("data-toggle")) return switchFlow(active);
     if (b.dataset.node) {
-      focus(+b.dataset.node, scale < 0.62);
+      focus(+b.dataset.node, scale < 0.62, true, true);
       return;
     }
     switch (b.dataset.zoom) {
@@ -176,7 +188,6 @@ export function businessChart(host, g, onPick) {
     };
   };
   zoom(Math.min(1, Math.max(0.8, paper.clientWidth / width)), false);
-  focus(Entry, true, false);
-  return () => focus(Entry, false);
+  return () => focus(initial);
 }
 export { hue as flowHue };

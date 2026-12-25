@@ -38,6 +38,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	CoreFlow     *BusinessFlow    `json:",omitempty"`
 	Flow         *BusinessFlow    `json:",omitempty"`
 	Logic        []Implementation `json:",omitempty"`
 	Overview     []int            `json:",omitempty"`
@@ -103,6 +104,7 @@ type resolver struct {
 	entries  []*source
 	services map[named]service
 	bindings map[Location][]registration
+	pending  map[Location][]registrationSite
 	config   TraceOptions
 }
 
@@ -129,12 +131,10 @@ func (r *resolver) collect(root, repo int, rel, pkg string, data []byte, file *a
 		r.special = append(r.special, f)
 	}
 	o := r.config
-	if (o.Root < 0 || root == o.Root) && (o.File == "" || rel == o.File) {
-		for _, d := range file.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil && (o.Func == fn.Name.Name || strings.HasSuffix(o.Func, "."+fn.Name.Name)) {
-				r.entries = append(r.entries, f)
-				break
-			}
+	if o.Func != "" && (o.Root < 0 || root == o.Root) && (o.File == "" || rel == o.File) {
+		// A name match only schedules a candidate. matches verifies its AST.
+		if bytes.Contains(data, []byte(o.Func[strings.LastIndex(o.Func, ".")+1:])) {
+			r.entries = append(r.entries, f)
 		}
 	}
 	return u
@@ -182,23 +182,8 @@ func (r *resolver) load(u *unit) {
 	u.interfaces = map[string]bool{}
 	u.factories = map[string][]*method{}
 	for _, f := range u.files {
-		f.set = token.NewFileSet()
-		mode := parser.SkipObjectResolution
-		if r.config.Logic {
-			mode |= parser.ParseComments
-		}
-		f.tree, _ = parser.ParseFile(f.set, f.path, f.data, mode)
-		f.imports = map[string]string{}
-		for _, im := range f.tree.Imports {
-			p := lit(im.Path)
-			name := path.Base(p)
-			if targets := r.packages[p]; len(targets) > 0 {
-				name = targets[0].name
-			}
-			if im.Name != nil {
-				name = im.Name.Name
-			}
-			f.imports[name] = p
+		if !r.parseSource(f) {
+			continue
 		}
 		for _, decl := range f.tree.Decls {
 			switch d := decl.(type) {
@@ -513,7 +498,7 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 		return graph, fmt.Errorf("需要 -func 入口名和 1 到 64 的追踪深度")
 	}
 	r := newResolver(o)
-	ws, err := index(paths, r.collect)
+	ws, err := indexScope(paths, r.collect, &o)
 	if err != nil {
 		return graph, err
 	}
@@ -621,7 +606,7 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 							break
 						}
 					}
-					regs := r.bindings[svc.loc]
+					regs := r.registrations(svc.loc)
 					if len(regs) == 0 {
 						connect(nil, CallEdge{Kind: "grpc", RPC: rpc, Client: client, Descriptor: &svc.loc, Candidate: len(receivers) > 1})
 						gap(rpc, "未找到可解析的服务注册")
@@ -704,4 +689,33 @@ func (r *resolver) externalField(f *source, recv ast.Expr, vars env) string {
 		return ""
 	}
 	return pkg + "." + typ.Sel.Name
+}
+
+func (r *resolver) parseSource(f *source) bool {
+	if f.set != nil {
+		return f.tree != nil
+	}
+	f.set = token.NewFileSet()
+	mode := parser.SkipObjectResolution
+	if r.config.Logic {
+		mode |= parser.ParseComments
+	}
+	tree, err := parser.ParseFile(f.set, f.path, f.data, mode)
+	if err != nil {
+		return false
+	}
+	f.tree = tree
+	f.imports = map[string]string{}
+	for _, im := range f.tree.Imports {
+		p := lit(im.Path)
+		name := path.Base(p)
+		if targets := r.packages[p]; len(targets) > 0 {
+			name = targets[0].name
+		}
+		if im.Name != nil {
+			name = im.Name.Name
+		}
+		f.imports[name] = p
+	}
+	return true
 }

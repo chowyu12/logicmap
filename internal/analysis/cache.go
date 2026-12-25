@@ -137,7 +137,7 @@ func (p *cachePlan) load(w *Workspace, visit sourceVisitor) {
 			if strings.Contains("/"+rel, "/testdata/") {
 				return nil
 			}
-			f, err := parser.ParseFile(token.NewFileSet(), rel, data, parser.SkipObjectResolution)
+			f, err := parser.ParseFile(token.NewFileSet(), rel, data, parser.SkipObjectResolution|parser.PackageClauseOnly)
 			if err != nil {
 				warn(rel + " 解析失败")
 				return nil

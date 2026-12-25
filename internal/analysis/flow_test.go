@@ -110,3 +110,75 @@ func Process(){
 		t.Fatal(f, seen)
 	}
 }
+
+func TestCorePreservesOutcomesAndFallback(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{"main.go": `package demo
+ import "log"
+ func Process()string {
+   log.Printf("start")
+   if err:=ValidateRequest(req);err!=nil{log.Printf("invalid");return "bad request"}
+   if !HasStock(){return "库存不足"}
+   if err:=SaveOrder();err!=nil{RetrySave()}
+   return "完成"
+ }`})
+	g, err := Trace([]string{root}, TraceOptions{Func: "Process", Root: -1, Depth: 16, Logic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := g.Flow.CoreFlow()
+	var visible, hidden []string
+	seen := map[int]int{}
+	for i, n := range f.Nodes {
+		if n.ID != i+1 {
+			t.Fatal(n)
+		}
+		visible = append(visible, n.Text)
+		seen[n.SourceID]++
+		for _, d := range n.Details {
+			hidden = append(hidden, d.Text)
+			seen[d.ID]++
+		}
+	}
+	for _, n := range g.Flow.Nodes {
+		if seen[n.ID] != 1 {
+			t.Fatal(n, seen)
+		}
+	}
+	for _, e := range f.Edges {
+		if e.From < 1 || e.To < 1 || e.From > len(f.Nodes) || e.To > len(f.Nodes) {
+			t.Fatal(e)
+		}
+	}
+	for _, want := range []string{"库存不足", "完成", "上一步是否出错", "保存订单"} {
+		if !strings.Contains(strings.Join(visible, ","), want) {
+			t.Fatal(want, visible)
+		}
+	}
+	for _, want := range []string{"记录日志", "校验请求", "bad request"} {
+		if !strings.Contains(strings.Join(hidden, ","), want) || strings.Contains(strings.Join(visible, ","), want) {
+			t.Fatal(want, visible, hidden)
+		}
+	}
+}
+
+func TestScopedTraceImportedHandler(t *testing.T) {
+	roots, _ := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"mount.go": `package web
+ import other "example.org/contract/v2"
+ func mount(r Router){r.GET("/cross",other.External)}`})
+	writeFixture(t, roots[1], map[string]string{"external.go": `package transport
+ func External(){SaveOrder()}`})
+	ws, err := Index(roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := ws.FindAPI("GET", "/cross", -1)
+	if err != nil || api.Entry == nil {
+		t.Fatal(api, err)
+	}
+	g, err := Trace(roots, TraceOptions{HTTPMethod: "GET", URL: "/cross", Repo: api.Repo, Root: -1, Depth: 16, Logic: true})
+	if err != nil || g.Nodes[0].Name != "External" {
+		t.Fatal(err, g.Nodes)
+	}
+}
