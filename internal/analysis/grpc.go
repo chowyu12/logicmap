@@ -38,9 +38,13 @@ func (r *resolver) discover() {
 					if !ok || typ.Sel.Name != "ServiceDesc" || f.imports[ident(typ.X)] != "google.golang.org/grpc" {
 						continue
 					}
-					s := service{methods: map[string]bool{}}
+					s := service{methods: map[string]string{}}
 					var server string
+					var descriptors []*ast.CompositeLit
 					ast.Inspect(obj, func(n ast.Node) bool {
+						if d, ok := n.(*ast.CompositeLit); ok {
+							descriptors = append(descriptors, d)
+						}
 						kv, ok := n.(*ast.KeyValueExpr)
 						if !ok {
 							return true
@@ -52,13 +56,40 @@ func (r *resolver) discover() {
 							if c, ok := kv.Value.(*ast.CallExpr); ok {
 								server = ident(c.Fun)
 							}
-						case "MethodName", "StreamName":
-							s.methods[lit(kv.Value)] = true
 						}
 						return true
 					})
 					if s.wire == "" || !strings.HasSuffix(server, "Server") {
 						continue
+					}
+					// Generated Go names may capitalize a letter after a digit.
+					// Keep the exact wire spelling for reporting and reverse lookup.
+					prefix := "_" + strings.TrimSuffix(server, "Server") + "_"
+					for _, d := range descriptors {
+						var wire, handler string
+						for _, elt := range d.Elts {
+							kv, ok := elt.(*ast.KeyValueExpr)
+							if !ok {
+								continue
+							}
+							switch ident(kv.Key) {
+							case "MethodName", "StreamName":
+								wire = lit(kv.Value)
+							case "Handler":
+								handler = ident(kv.Value)
+							}
+						}
+						if wire == "" {
+							continue
+						}
+						method := wire
+						if strings.HasPrefix(handler, prefix) && strings.HasSuffix(handler, "_Handler") {
+							generated := strings.TrimSuffix(strings.TrimPrefix(handler, prefix), "_Handler")
+							if strings.EqualFold(generated, strings.ReplaceAll(wire, "_", "")) {
+								method = generated
+							}
+						}
+						s.methods[method] = wire
 					}
 					s.loc = f.loc(obj, s.wire)
 					r.services[named{f.unit, strings.TrimSuffix(server, "Server") + "Client"}] = s

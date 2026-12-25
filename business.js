@@ -9,6 +9,10 @@ const esc = (s) =>
     .replaceAll('"', "&quot;");
 const hue = (k) =>
   ({
+    接收请求: "blue",
+    查询数据: "purple",
+    批量处理: "blue",
+    返回结果: "green",
     入口: "blue",
     结束: "green",
     判断: "gold",
@@ -37,15 +41,30 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   const { Nodes, Edges, Entry, Partial } = flow;
   const links = Nodes.map(() => []);
   for (const e of Edges || []) links[e.From - 1].push(e);
-  const jumps = Nodes.filter((n) =>
-    ["入口", "业务处理", "gRPC", "判定规则", "统计", "结束"].includes(n.Kind),
-  );
+  const mode = flow.StageCount ? "stage" : Nodes[0].SourceID ? "core" : "full";
+  const jumps = flow.StageCount
+    ? Nodes
+    : Nodes.filter((n) =>
+        ["入口", "业务处理", "gRPC", "判定规则", "统计", "结束"].includes(
+          n.Kind,
+        ),
+      );
   host.innerHTML = `<div class="flowTools">
- <button class="flowSwitch" data-toggle title="切换核心和完整流程">${Nodes[0].SourceID ? "展开全部" : "仅看核心"}</button>
+ <div class="flowModes">${[
+   ["stage", "业务阶段"],
+   ["core", "核心步骤"],
+   ["full", "完整流程"],
+ ]
+   .map(
+     ([key, name]) =>
+       `<button data-mode-flow="${key}" aria-pressed="${mode === key}">${name}</button>`,
+   )
+   .join("")}</div>
+ ${flow.Open ? `<button class="flowSwitch" data-collapse>收起阶段 ${flow.Open}</button>` : ""}
  <select aria-label="定位流程阶段">${jumps.map((n) => `<option value="${n.ID}">${n.ID} · ${esc(n.Kind)}　${esc(n.Text)}</option>`).join("")}</select>
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
- <div class="flowInfo">${Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${Nodes.filter((n) => n.Kind === "判断").length} 个判断 · ${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
+ <div class="flowInfo">${flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
     paper = q(".flowPaper"),
     space = q(".flowSpace"),
@@ -64,7 +83,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
     .setDefaultEdgeLabel(() => ({}));
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)}" data-node="${n.ID}"><span>${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}<i>L${n.Line}</i></span><b>${esc(n.Text)}</b>${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(n.Text)}</b>${n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)
@@ -145,8 +164,12 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   host.onclick = (e) => {
     const b = e.target.closest("button");
     if (!b) return;
-    if (b.hasAttribute("data-toggle")) return switchFlow(active);
+    if (b.dataset.modeFlow) return switchFlow(active, b.dataset.modeFlow);
+    if (b.hasAttribute("data-collapse"))
+      return switchFlow(Nodes.find((n) => n.StageID === flow.Open).ID, "stage");
     if (b.dataset.node) {
+      if (Nodes[+b.dataset.node - 1].Steps)
+        return switchFlow(+b.dataset.node, "expand");
       focus(+b.dataset.node, scale < 0.62, true, true);
       return;
     }

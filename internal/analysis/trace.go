@@ -38,6 +38,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	StageFlow    *BusinessFlow    `json:",omitempty"`
 	CoreFlow     *BusinessFlow    `json:",omitempty"`
 	Flow         *BusinessFlow    `json:",omitempty"`
 	Logic        []Implementation `json:",omitempty"`
@@ -90,7 +91,7 @@ type method struct {
 }
 type service struct {
 	wire    string
-	methods map[string]bool
+	methods map[string]string
 	loc     Location
 }
 type registration struct {
@@ -596,9 +597,9 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 			receivers := r.infer(f, sel.X, vars, 0)
 			handled := false
 			for _, t := range receivers {
-				if svc, ok := r.services[t]; ok && svc.methods[sel.Sel.Name] {
+				if svc, ok := r.services[t]; ok && svc.methods[sel.Sel.Name] != "" {
 					handled = true
-					rpc := svc.wire + "." + sel.Sel.Name
+					rpc := svc.wire + "." + svc.methods[sel.Sel.Name]
 					var client *Location
 					for _, impl := range r.concrete(t) {
 						if decls := impl.pkg.funcs[impl.name+"."+sel.Sel.Name]; len(decls) == 1 {

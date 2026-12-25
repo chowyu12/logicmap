@@ -156,7 +156,7 @@ func backtrack(incoming map[*method][]arc, target *method, seeds []arc, candidat
 func (r *resolver) rpcName(rpc string) (string, error) {
 	var names []string
 	for _, svc := range r.services {
-		for name := range svc.methods {
+		for _, name := range svc.methods {
 			full := svc.wire + "." + name
 			if full == rpc {
 				return rpc, nil

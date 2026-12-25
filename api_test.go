@@ -80,3 +80,35 @@ func TestFlowModes(t *testing.T) {
 		}
 	}
 }
+
+func TestStageExport(t *testing.T) {
+	for _, op := range [][]string{{"api", "trace", "POST", "/orders"}, {"trace", "-func", "CreateOrder"}} {
+		var b bytes.Buffer
+		if err := run(append(op, "-flow", "-json", "."), &b); err != nil {
+			t.Fatal(err)
+		}
+		var g analysis.CallGraph
+		if err := json.Unmarshal(b.Bytes(), &g); err != nil || g.Flow == nil || g.CoreFlow == nil {
+			t.Fatal(err)
+		}
+		seen := map[int]bool{}
+		for _, s := range g.Flow.Nodes {
+			if !strings.HasSuffix(s.Text, "。") {
+				t.Fatal(s)
+			}
+			for _, id := range s.Steps {
+				if id < 1 || id > len(g.CoreFlow.Nodes) || seen[id] {
+					t.Fatal(id)
+				}
+				seen[id] = true
+			}
+		}
+		if len(seen) != len(g.CoreFlow.Nodes) {
+			t.Fatal(seen)
+		}
+		b.Reset()
+		if err := run(append(op, "-flow-core", "."), &b); err != nil || strings.Contains(b.String(), "阶段 1") {
+			t.Fatal(err, b.String())
+		}
+	}
+}

@@ -1,3 +1,4 @@
+import { stageView } from "./stage-view.js";
 import { businessChart, flowHue } from "./business.js";
 import { openCallers } from "./callers.js";
 import { invoke } from "@tauri-apps/api/core";
@@ -94,7 +95,7 @@ function render(g) {
   for (const gap of g.Gaps || []) gapsByNode[gap.From].push(gap);
   let view = g.Flow ? "flow" : "logic";
   let overview = true;
-  let flow = g.CoreFlow || g.Flow,
+  let flow = g.StageFlow ? stageView(g) : g.CoreFlow || g.Flow,
     selectedStep = 1;
   function showFlow(target, id) {
     flow = target;
@@ -274,17 +275,23 @@ function render(g) {
           flow,
           selectedStep,
           g.Flow.Nodes.length,
-          (id) => {
-            if (flow === g.CoreFlow)
-              showFlow(g.Flow, flow.Nodes[id - 1].SourceID);
-            else
-              showFlow(
-                g.CoreFlow,
-                g.CoreFlow.Nodes.find(
-                  (n) =>
-                    n.SourceID === id || n.Details?.some((d) => d.ID === id),
-                )?.ID || 1,
-              );
+          (id, mode) => {
+            const current = flow.Nodes[id - 1];
+            const source = current.SourceID || current.ID;
+            if (mode === "full") return showFlow(g.Flow, source);
+            const coreId =
+              g.CoreFlow.Nodes.find(
+                (n) =>
+                  n.SourceID === source ||
+                  n.Details?.some((d) => d.ID === source),
+              )?.ID || 1;
+            if (mode === "core") return showFlow(g.CoreFlow, coreId);
+            const sid =
+              current.StageID ||
+              g.StageFlow.Nodes.find((n) => n.Steps.includes(coreId))?.ID ||
+              1;
+            const next = stageView(g, mode === "expand" ? sid : 0);
+            showFlow(next, next.Nodes.find((n) => n.StageID === sid).ID);
           },
           (item, links, focus, expand) => {
             selectedStep = item.ID;
@@ -292,11 +299,21 @@ function render(g) {
             const panel = q("#evidence");
             panel.insertAdjacentHTML(
               "afterbegin",
-              `<div class="flowTitle ${flowHue(item.Kind)}"><span>步骤 ${item.ID} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
+              `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>
+         ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
          ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
          <small>${links.length ? "接下来" : "当前路径结束"}</small>
          ${links.map((e) => `<button data-jump="${e.To}">${esc(e.Label || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
             );
+            const opener = panel.querySelector("[data-open-stage]");
+            if (opener)
+              opener.onclick = () => {
+                const next = stageView(g, item.StageID);
+                showFlow(
+                  next,
+                  next.Nodes.find((n) => n.StageID === item.StageID).ID,
+                );
+              };
             for (const button of panel.querySelectorAll("[data-detail]"))
               button.onclick = () => showFlow(g.Flow, +button.dataset.detail);
             for (const button of panel.querySelectorAll("[data-jump]"))

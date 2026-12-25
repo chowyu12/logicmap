@@ -16,6 +16,7 @@ type BusinessFlow struct {
 	Partial bool
 }
 type FlowNode struct {
+	Steps              []int      `json:",omitempty"`
 	SourceID           int        `json:",omitempty"`
 	Details            []FlowNode `json:",omitempty"`
 	resume             int

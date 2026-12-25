@@ -320,6 +320,11 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 			if kv, ok := el.(*ast.KeyValueExpr); ok {
 				key := strings.Trim(b.phrase(kv.Key), "「」")
 				val := b.phrase(kv.Value)
+				if strings.EqualFold(ident(kv.Key), "total") && val == key && b.graph != nil {
+					if _, count := listContract(b.graph.API); count {
+						key, val = "总记录数", "总记录数"
+					}
+				}
 				if strings.HasPrefix(key, "是否") && (val == "是" || val == "否") {
 					if val == "是" {
 						fields = append(fields, "是"+strings.TrimPrefix(key, "是否"))
@@ -344,6 +349,32 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		return words(shortName(v.Type))
 	case *ast.CallExpr:
 		name := shortName(v.Fun)
+		// Recognize pagination by the arguments at this call site, independent
+		// of the model package, receiver name or concrete request type.
+		if strings.HasSuffix(name, "List") || name == "Find" || name == "Query" {
+			for _, arg := range v.Args {
+				lit, ok := bare(arg).(*ast.CompositeLit)
+				if !ok {
+					continue
+				}
+				var page, size, filters bool
+				for _, elt := range lit.Elts {
+					if kv, ok := elt.(*ast.KeyValueExpr); ok {
+						switch strings.ToLower(ident(kv.Key)) {
+						case "page", "offset", "pageno":
+							page = true
+						case "pagesize", "limit", "size":
+							size = true
+						case "condition", "where", "filter", "filters":
+							filters = true
+						}
+					}
+				}
+				if page && size && filters {
+					return "按分页参数和筛选条件查询记录"
+				}
+			}
+		}
 		if name == "Parse" && len(v.Args) > 0 && ident(v.Args[len(v.Args)-1]) != "" && strings.HasSuffix(strings.ToLower(ident(v.Args[len(v.Args)-1])), "req") {
 			return "解析请求参数"
 		}
@@ -370,6 +401,9 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 			return b.phrase(v.Args[0]) + "的数量"
 		}
 		if name == "append" && len(v.Args) > 1 {
+			if c, ok := v.Args[1].(*ast.CallExpr); ok && len(c.Args) == 1 && isConversion(shortName(c.Fun)) {
+				return "转换当前项并追加到" + b.phrase(v.Args[0])
+			}
 			return "向" + b.phrase(v.Args[0]) + "追加" + b.phrase(v.Args[1])
 		}
 		if name == "make" {
@@ -496,4 +530,13 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		}
 	}
 	return b.raw(e)
+}
+
+func isConversion(name string) bool {
+	for _, prefix := range []string{"to", "To", "convert", "Convert", "map", "Map"} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok && len(rest) > 0 && rest[0] >= 'A' && rest[0] <= 'Z' {
+			return true
+		}
+	}
+	return strings.Contains(name, "To") && strings.HasSuffix(name, "Info")
 }
