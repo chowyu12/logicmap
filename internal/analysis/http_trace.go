@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"go/ast"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -123,6 +124,26 @@ func (b *flowBuilder) resolveHTTP() {
 	h := b.resolver.http
 	if h == nil {
 		return
+	}
+	if live := h.r.config.live; live != nil {
+		var paths, hosts []string
+		for site, r := range b.resources {
+			if r.System != "HTTP" || r.Key == "" {
+				continue
+			}
+			f := b.methods[site.id].src
+			for _, doc := range live.snapshot.docs {
+				if doc.module == h.config.scope(f).module.Name && doc.values[r.BaseKey] != "" {
+					u, _ := url.Parse(doc.values[r.BaseKey])
+					paths = append(paths, u.EscapedPath()+r.Key)
+					hosts = append(hosts, strings.ToLower(u.Host))
+				}
+			}
+		}
+		live.err = live.gateway(paths, hosts)
+		if live.err != nil {
+			return
+		}
 	}
 	for site, r := range b.resources {
 		if r.System == "HTTP" && r.Key != "" {

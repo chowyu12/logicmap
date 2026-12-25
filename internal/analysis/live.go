@@ -1,0 +1,355 @@
+package analysis
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/module"
+)
+
+// Commands come exclusively from a private user profile, never a workspace,
+// an imported snapshot or an API response. All provider errors are sanitized.
+type liveQuery struct {
+	Command []string
+	Rows    string
+	Limit   int
+}
+type liveService struct {
+	Module, Workload, Image, TagPattern string
+	Keys                                []string
+	Apollo                              liveQuery
+}
+type liveProfile struct {
+	Environment         string
+	Kubernetes, Gateway liveQuery
+	Services            []liveService
+	Hours               int
+}
+type LiveSummary struct {
+	Environment, ObservedAt string
+	Hours, Paths, Routes    int
+	Versions                map[string]string
+	Releases                map[string]string
+}
+type liveRun struct {
+	snapshot *routeSnapshot
+	summary  *LiveSummary
+	profile  liveProfile
+	now      time.Time
+	err      error
+}
+
+func loadProfile(name string) (liveProfile, error) {
+	var p liveProfile
+	dir, err := os.UserConfigDir()
+	if err != nil || !profileName.MatchString(name) {
+		return p, errors.New("实时配置名称无效")
+	}
+	file := filepath.Join(dir, "com.chowyu12.logicmap", "live", name+".json")
+	st, err := os.Lstat(file)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || st.Size() > configLimit {
+		return p, fmt.Errorf("请先在用户配置目录创建仅本人可写的实时配置 %s", file)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(data, &p) != nil || !profileName.MatchString(p.Environment) || len(p.Services) == 0 || len(p.Services) > 32 || p.Hours < 1 || p.Hours > 168 {
+		return p, errors.New("实时配置无效，请检查环境、服务和时间窗口")
+	}
+	seen := map[string]bool{}
+	for _, s := range p.Services {
+		if seen[s.Module] || module.CheckPath(s.Module) != nil || s.Workload == "" || s.Image == "" || len(s.Keys) == 0 {
+			return p, errors.New("请配置唯一模块、工作负载、镜像名和配置项")
+		}
+		seen[s.Module] = true
+	}
+	return p, nil
+}
+
+type limitedOutput struct{ buf bytes.Buffer }
+
+func (b *limitedOutput) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > 8<<20 {
+		return 0, io.ErrShortBuffer
+	}
+	return b.buf.Write(p)
+}
+func (q liveQuery) read(ctx context.Context, rows any, vars ...string) error {
+	if len(q.Command) == 0 || !filepath.IsAbs(q.Command[0]) {
+		return errors.New("数据源命令必须使用绝对路径")
+	}
+	args := slices.Clone(q.Command[1:])
+	replace := strings.NewReplacer(vars...)
+	for i, v := range args {
+		args[i] = replace.Replace(v)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, q.Command[0], args...)
+	cmd.Dir = filepath.Dir(q.Command[0])
+	cmd.WaitDelay = 2 * time.Second
+	var out limitedOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return errors.New("读取失败，请检查工具、登录、权限或超时")
+	}
+	data := out.buf.Bytes()
+	if q.Rows != "" {
+		for _, key := range strings.Split(q.Rows, ".") {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(data, &obj) != nil || obj[key] == nil {
+				return errors.New("未找到配置的结果字段")
+			}
+			data = obj[key]
+		}
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) || json.Unmarshal(data, rows) != nil {
+		return errors.New("需要 JSON 记录数组")
+	}
+	return nil
+}
+
+type workload struct {
+	Name      string
+	Images    []string
+	Replicas  int
+	Updated   int `json:"updated_replicas"`
+	Available int `json:"available_replicas"`
+	Metadata  struct {
+		Name       string
+		Generation int
+	}
+	Spec struct {
+		Replicas int
+		Template struct {
+			Spec struct{ Containers []struct{ Image string } }
+		}
+	}
+	Status struct{ UpdatedReplicas, AvailableReplicas, ObservedGeneration, Replicas int }
+}
+
+var revisionID = regexp.MustCompile(`^[a-f0-9]{7,40}$`)
+
+func (s liveService) revision(rows []workload) (string, error) {
+	re, err := regexp.Compile(s.TagPattern)
+	if err != nil || re.NumSubexp() != 1 {
+		return "", errors.New("镜像标签表达式须包含一个版本捕获组")
+	}
+	var rev string
+	found := false
+	for _, w := range rows {
+		if w.Metadata.Name != "" {
+			w.Name = w.Metadata.Name
+			if w.Name != s.Workload {
+				continue
+			}
+			w.Replicas = w.Spec.Replicas
+			w.Updated = w.Status.UpdatedReplicas
+			w.Available = w.Status.AvailableReplicas
+			if w.Status.ObservedGeneration < w.Metadata.Generation || w.Status.Replicas != w.Replicas {
+				return "", errors.New("部署正在更新")
+			}
+			for _, c := range w.Spec.Template.Spec.Containers {
+				w.Images = append(w.Images, c.Image)
+			}
+		}
+		if w.Name != s.Workload {
+			continue
+		}
+		if found || w.Replicas < 1 || w.Updated != w.Replicas || w.Available != w.Replicas {
+			return "", errors.New("工作负载不唯一或发布未完成")
+		}
+		found = true
+		for _, image := range w.Images {
+			tag, ok := strings.CutPrefix(image, s.Image+":")
+			if !ok {
+				continue
+			}
+			m := re.FindStringSubmatch(tag)
+			if rev != "" || len(m) != 2 || !revisionID.MatchString(m[1]) && module.CanonicalVersion(m[1]) != m[1] || m[1] == "" {
+				return "", errors.New("镜像版本不唯一或无法解析")
+			}
+			rev = m[1]
+		}
+	}
+	if rev == "" {
+		return "", errors.New("没有匹配的工作负载或镜像")
+	}
+	return rev, nil
+}
+
+type release struct {
+	ReleaseID      json.Number `json:"release_id"`
+	ReleaseKey     string      `json:"releaseKey"`
+	Abandoned      bool        `json:"is_abandoned"`
+	Configurations json.RawMessage
+}
+
+func (s liveService) config(ctx context.Context) (configDoc, error) {
+	var rows []release
+	var d configDoc
+	if err := s.Apollo.read(ctx, &rows); err != nil {
+		return d, err
+	}
+	if len(rows) != 1 || rows[0].Abandoned {
+		return d, errors.New("需要一条生效发布")
+	}
+	r := rows[0]
+	values := map[string]string{}
+	if json.Unmarshal(r.Configurations, &values) != nil {
+		var pairs []struct {
+			Key   string
+			Value json.RawMessage
+		}
+		if json.Unmarshal(r.Configurations, &pairs) != nil {
+			return d, errors.New("发布配置格式无效")
+		}
+		for _, p := range pairs {
+			if !slices.Contains(s.Keys, p.Key) {
+				continue
+			}
+			var v string
+			if json.Unmarshal(p.Value, &v) != nil {
+				return d, errors.New("基址配置不是字符串")
+			}
+			if old, ok := values[p.Key]; ok && old != v {
+				return d, errors.New("基址配置冲突")
+			}
+			values[p.Key] = v
+		}
+	}
+	d = configDoc{module: s.Module, source: "Apollo", values: map[string]string{}}
+	if r.ReleaseID != "" {
+		d.source += " · 发布 " + r.ReleaseID.String()
+	} else if profileName.MatchString(r.ReleaseKey) {
+		d.source += " · 发布 " + r.ReleaseKey
+	}
+	for _, k := range s.Keys {
+		v := values[k]
+		u, err := url.Parse(v)
+		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || strings.ContainsAny(u.Host, "$*{}") {
+			return d, fmt.Errorf("基址 %s 缺失或不可用", k)
+		}
+		d.values[k] = v
+	}
+	return d, nil
+}
+
+func startLive(name string) (*liveRun, error) {
+	p, err := loadProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	snap := &routeSnapshot{Environment: p.Environment, ObservedAt: now.Format(time.RFC3339), Deployments: map[string]string{}}
+	run := &liveRun{snapshot: snap, now: now, profile: p, summary: &LiveSummary{Environment: p.Environment, ObservedAt: snap.ObservedAt, Versions: snap.Deployments, Releases: map[string]string{}, Hours: p.Hours}}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	var rows []workload
+	if err := p.Kubernetes.read(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("Kubernetes · %w", err)
+	}
+	type result struct {
+		doc     configDoc
+		version string
+		err     error
+	}
+	done := make(chan result, len(p.Services))
+	jobs := make(chan struct{}, 4)
+	for _, s := range p.Services {
+		rev, err := s.revision(rows)
+		if err != nil {
+			return nil, fmt.Errorf("Kubernetes %s · %w", s.Workload, err)
+		}
+		go func() {
+			jobs <- struct{}{}
+			defer func() { <-jobs }()
+			d, err := s.config(ctx)
+			if err != nil {
+				done <- result{err: fmt.Errorf("Apollo %s · %w", s.Module, err)}
+				return
+			}
+			v, err := resolveRevision(ctx, s.Module, rev)
+			if err != nil {
+				err = fmt.Errorf("部署源码 %s@%s · %w", s.Module, rev, err)
+			}
+			done <- result{d, v, err}
+		}()
+	}
+	for range p.Services {
+		res := <-done
+		if res.err != nil {
+			return nil, res.err
+		}
+		snap.Deployments[res.doc.module] = res.version
+		snap.docs = append(snap.docs, res.doc)
+		run.summary.Releases[res.doc.module] = res.doc.source
+	}
+	return run, nil
+}
+
+var logHost = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,255}$`)
+var logPath = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,400}$`)
+
+func (run *liveRun) gateway(paths, hosts []string) error {
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	run.summary.Paths = len(paths)
+	run.snapshot.Routes = nil
+	run.summary.Routes = 0
+	if len(paths) == 0 {
+		return nil
+	}
+	if len(paths) > 100 {
+		return errors.New("网关路径超过 100 条，请缩小追踪范围")
+	}
+	slices.Sort(hosts)
+	hosts = slices.Compact(hosts)
+	var hostList, terms []string
+	for _, host := range hosts {
+		if !logHost.MatchString(host) {
+			return errors.New("网关主机含不支持的字符")
+		}
+		hostList = append(hostList, "'"+host+"'")
+		terms = append(terms, `\"`+host+`\"`)
+	}
+	var list []string
+	for _, p := range paths {
+		if !logPath.MatchString(p) {
+			return errors.New("网关路径含不支持的字符")
+		}
+		list = append(list, "'"+p+"'")
+	}
+	var rows []struct {
+		Host, Method, Path, Service string
+		Hits                        json.Number
+	}
+	to := run.now.Unix()
+	err := run.profile.Gateway.read(context.Background(), &rows, "{{hosts}}", strings.Join(hostList, ","), "{{hostTerms}}", strings.Join(terms, " or "), "{{paths}}", strings.Join(list, ","), "{{from}}", strconv.FormatInt(to-int64(run.profile.Hours)*3600, 10), "{{to}}", strconv.FormatInt(to, 10))
+	if err != nil {
+		return fmt.Errorf("网关日志 · %w", err)
+	}
+	if limit := run.profile.Gateway.Limit; limit > 0 && len(rows) >= limit {
+		return errors.New("网关聚合结果可能被截断，请缩小范围")
+	}
+	for _, r := range rows {
+		hits, err := r.Hits.Int64()
+		if err != nil || hits <= 0 || !slices.Contains(hosts, strings.ToLower(r.Host)) || r.Method == "" || r.Service == "" || !slices.Contains(paths, r.Path) || strings.ContainsAny(r.Host+r.Service, "/@?# \n\r") {
+			return errors.New("网关聚合字段无效或返回了范围外路径")
+		}
+		run.snapshot.Routes = append(run.snapshot.Routes, gatewayRoute{Method: r.Method, Host: r.Host, Path: r.Path, Service: r.Service, Hits: int(hits)})
+	}
+	run.summary.Routes = len(rows)
+	return nil
+}

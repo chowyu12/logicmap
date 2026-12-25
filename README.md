@@ -411,6 +411,52 @@ App 的阶段图借鉴 Archify 工作流的泳道、分支连线和选中路径�
 - 结果是源码候选。可识别的基址配置项会随节点展示。网关重写、运行时配置、动态 SQL 和动态分派可能改变结果。多个匹配不合并表，未命中时保留请求证据。分析不执行 PHP 或访问业务接口。
 - CLI 的 `-db` 汇总访问，JSON 的 `HTTP.Steps` 提供实现位置，`Accesses[].Database.Path` 保留从入口到查询的路径。服务端源码需要加入工作区，下面的依赖下载只补 Go 模块。
 
+### 实时追踪 Kubernetes、Apollo 和网关
+
+初次配置只需绑定数据源，无需每次生成或导入快照。点击 App 调用链顶部的「实时追踪」使用 `default`。当前工作区内每次打开调用链都重新查询，点击「刷新」可立即重算，悬停查看版本和发布编号。点击「退出实时」或重新打开工作区恢复离线分析。CLI 也支持不同名称的环境配置。
+
+```sh
+./bin/logicmap api trace POST /reports -live default -db ./gateway ./ledger
+./bin/logicmap api trace POST /reports -live default -flow-services -flow-html ./gateway ./ledger > live.html
+./bin/logicmap trace -func Reports -live default -json ./gateway ./ledger | jq '.Live'
+```
+
+macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/default.json`。其他平台使用 Go 用户配置目录下的 `com.chowyu12.logicmap/live/<名称>.json`。配置可执行本机工具，须由本人维护，建议权限 600。工作区和导入的离线快照均不能定义命令。使用工具自身的凭据管理，避免把令牌放入参数。
+
+下例使用 kubectl 和两个示意性的只读适配器。换成自己的工具路径、参数及 JSON 字段位置。命令按参数数组直接执行，不经过 shell，不展开环境变量。建议限定集群、命名空间、应用、环境和日志范围。
+
+```json
+{
+  "environment": "prod",
+  "hours": 24,
+  "kubernetes": {
+    "command": ["/usr/local/bin/kubectl", "--context", "prod", "-n", "shop", "get", "deployments", "-o", "json"],
+    "rows": "items"
+  },
+  "services": [{
+    "module": "example.org/billing",
+    "workload": "billing",
+    "image": "registry.example.org/shop/billing",
+    "tagPattern": "^release-([a-f0-9]{7,40})$",
+    "keys": ["ledger.base"],
+    "apollo": {
+      "command": ["/opt/bin/read-release", "prod", "billing", "application"],
+      "rows": "releases"
+    }
+  }],
+  "gateway": {
+    "command": ["/opt/bin/query-access", "--from", "{{from}}", "--to", "{{to}}", "--hosts", "{{hosts}}", "--paths", "{{paths}}"],
+    "rows": "results",
+    "limit": 100
+  }
+}
+```
+
+- `rows` 是点分隔的数组路径，根数组可省略。Kubernetes 支持 Deployment 列表或包含 `name, images, replicas, updated_replicas, available_replicas` 的记录。镜像标签正则用一个捕获组提取提交或 Go 版本。通过本机 Go 获取对应源码并校验版本，沿用本机代理与私有模块设置。仅服务端注册切到部署版本，客户端保留 go.mod 版本。当前优先使用工作区内的同名本地模块，部署切换适用于缓存模块。
+- Apollo 返回单条当前生效发布，支持 `{"release_id":42,"configurations":{"ledger.base":"https://ledger.example.org"}}` 或 configurations 下的 key/value 列表。仅使用指定的基址项。生产配置、原始日志和命令输出不写入快照。
+- 网关收到本次调用链中已配置模块的静态路径与主机。占位符 `{{from}}`、`{{to}}` 是 Unix 秒，时间窗口 1–168 小时。`{{hosts}}` 和 `{{paths}}` 是带单引号的 SQL 列表，`{{hostTerms}}` 是 JSON 字符串内以 or 连接的双引号主机词组。返回按 host、method、path、service 聚合的记录，另含正整数 hits。service 对应仓库目录名。可用 limit 防止截断的结果被当作唯一目标。
+- 每次实时追踪查询配置中列出的服务，只对匹配的基址和路径查询网关。命令失败、发布未完成或数据不完整时会提示错误，可以重试或切回源码分析。没有网关命中时保留配置或源码候选。JSON 的 Live 提供时间、版本、发布和路由计数。`-live` 与 `-http-config` 互斥。
+
 ### 核对部署版本与 HTTP 网关路由
 
 默认沿工作区和 go.mod 分析。调用方引用的客户端版本可能早于服务端部署。App 在调用链顶部点击「导入路由快照」，选择单环境 JSON 或 YAML。「取消部署快照」恢复默认。快照在当前工作区会话内生效，重新打开目录后需重新选择。

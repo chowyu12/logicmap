@@ -93,13 +93,24 @@ func downloadModule(ctx context.Context, key string) error {
 	if _, err := moduleDir(key); err != nil {
 		return err
 	}
+	_, err := fetchVersion(ctx, key)
+	return err
+}
+func resolveRevision(ctx context.Context, name, rev string) (string, error) {
+	if module.CheckPath(name) != nil || !revisionID.MatchString(rev) && module.Check(name, rev) != nil {
+		return "", errors.New("无效部署版本")
+	}
+	return fetchVersion(ctx, name+"@"+rev)
+}
+func fetchVersion(ctx context.Context, key string) (string, error) {
+	name, rev, _ := strings.Cut(key, "@")
 	bin := goBinary()
 	if bin == "" {
-		return errors.New("未找到 Go 工具链")
+		return "", errors.New("未找到 Go 工具链")
 	}
 	dir, err := os.MkdirTemp("", "logicmap-mod-*")
 	if err != nil {
-		return errors.New("无法创建临时目录")
+		return "", errors.New("无法创建临时目录")
 	}
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -110,17 +121,34 @@ func downloadModule(ctx context.Context, key string) error {
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
-		return errors.New("下载超时")
+		return "", errors.New("下载超时")
 	}
-	var result struct{ Path, Version, Dir, Error string }
+	var result struct {
+		Path, Version, Dir, Error string
+		Origin                    struct{ Hash string }
+	}
 	// Never echo raw Git or proxy diagnostics, which can contain credentials.
-	if json.Unmarshal(out, &result) != nil || err != nil || result.Error != "" || result.Path+"@"+result.Version != key || result.Dir == "" {
-		return errors.New("下载失败，请检查版本、Go 私有模块配置、网络和仓库权限")
+	if json.Unmarshal(out, &result) != nil || err != nil || result.Error != "" || result.Path != name || module.Check(name, result.Version) != nil || result.Dir == "" {
+		return "", errors.New("下载失败，请检查版本、Go 私有模块配置、网络和仓库权限")
 	}
-	return nil
+	if rev != result.Version && !(revisionID.MatchString(rev) && strings.HasPrefix(result.Origin.Hash, rev)) {
+		return "", errors.New("部署提交不匹配")
+	}
+	return result.Version, nil
 }
 
 func Trace(paths []string, o TraceOptions) (CallGraph, error) {
+	if o.LiveProfile != "" {
+		if o.HTTPConfig != "" {
+			return CallGraph{}, errors.New("实时追踪和离线快照不能同时启用")
+		}
+		run, err := startLive(o.LiveProfile)
+		if err != nil {
+			return CallGraph{}, err
+		}
+		o.live = run
+		o.Logic = true
+	}
 	if !o.FetchDeps {
 		return traceLocal(paths, o)
 	}

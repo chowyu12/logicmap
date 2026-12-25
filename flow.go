@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/chowyu12/logicmap/internal/analysis"
@@ -178,6 +180,13 @@ func (f flowFormat) output(w io.Writer, g analysis.CallGraph, flow, jsonMode boo
 			status = d.Error
 		}
 		fmt.Fprintln(os.Stderr, d.Module, status)
+	}
+	if g.Live != nil && !jsonMode && (!flow || f.db) {
+		l := g.Live
+		fmt.Fprintf(w, "实时追踪 · %s · %s · 网关近 %d 小时 · %d 条路径 · %d 条聚合记录\n", l.Environment, l.ObservedAt, l.Hours, l.Paths, l.Routes)
+		for _, m := range slices.Sorted(maps.Keys(l.Versions)) {
+			fmt.Fprintf(w, "  Kubernetes · %s@%s · %s\n", m, l.Versions[m], l.Releases[m])
+		}
 	}
 	if f.db {
 		reports := []analysis.FlowNode{}

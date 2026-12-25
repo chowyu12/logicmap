@@ -18,11 +18,12 @@ type routeSnapshot struct {
 	Environment string
 	ObservedAt  string `yaml:"observedAt"`
 	Deployments map[string]string
-	Routes      []struct {
-		Method, Host, Path, Service string
-		Hits                        int
-	}
-	docs []configDoc
+	Routes      []gatewayRoute
+	docs        []configDoc
+}
+type gatewayRoute struct {
+	Method, Host, Path, Service string
+	Hits                        int
 }
 type RouteEvidence struct {
 	Environment, ObservedAt, Source, Host, Service, Status string

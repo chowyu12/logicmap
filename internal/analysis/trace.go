@@ -15,6 +15,8 @@ import (
 )
 
 type TraceOptions struct {
+	LiveProfile       string
+	live              *liveRun
 	HTTPConfig        string
 	routes            *routeSnapshot
 	FetchDeps         bool
@@ -46,6 +48,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	Live           *LiveSummary     `json:",omitempty"`
 	MissingModules []string         `json:",omitempty"`
 	Downloads      []Download       `json:",omitempty"`
 	ServiceFlow    *BusinessFlow    `json:",omitempty"`
@@ -540,6 +543,9 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 	if err != nil {
 		return graph, err
 	}
+	if o.live != nil {
+		routes = o.live.snapshot
+	}
 	o.routes = routes
 	if o.HTTPConfig != "" {
 		o.Logic = true
@@ -557,7 +563,14 @@ func traceLocal(paths []string, o TraceOptions) (CallGraph, error) {
 		cfg := &redisConfigs{roots: roots, repos: ws.Repositories, env: routes.Environment, local: map[configScope][]configDoc{}}
 		r.http = &httpIndex{config: cfg, paths: roots, r: r, ws: ws, resolved: map[string]*HTTPResolution{}}
 	}
-	return traceIndexed(ws, r, o, false)
+	graph, err = traceIndexed(ws, r, o, false)
+	if o.live != nil {
+		if o.live.err != nil {
+			return CallGraph{}, o.live.err
+		}
+		graph.Live = o.live.summary
+	}
+	return graph, err
 }
 func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallGraph, error) {
 	graph := CallGraph{Version: 1, Roots: ws.Roots, Repositories: ws.Repositories, Warnings: ws.Warnings}
