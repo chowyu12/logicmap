@@ -113,41 +113,61 @@ func (p *cachePlan) load(w *Workspace, visit sourceVisitor) {
 	if err != nil || !filepath.IsAbs(base) {
 		return
 	}
-	for _, key := range slices.Sorted(maps.Keys(p.versions)) {
-		name, version, _ := strings.Cut(key, "@")
-		if p.local[name] || version == "" {
-			continue
-		}
-		escaped, e := module.EscapePath(name)
-		v, ev := module.EscapeVersion(version)
-		if e != nil || ev != nil || module.Check(name, version) != nil {
-			continue
-		}
-		dir := filepath.Join(base, filepath.FromSlash(escaped+"@"+v))
-		if real, e := filepath.EvalSymlinks(dir); e != nil || real != dir || !cachedRPC(dir, name) {
-			continue
-		}
-		// Append roots without changing the indices of user-selected directories.
-		root, repo := len(w.Roots), len(w.Repositories)
-		w.Roots = append(w.Roots, "Go 缓存 · "+name+"@"+version)
-		w.Repositories = append(w.Repositories, Repository{Root: root, Path: ".", Modules: []Module{{".", name}}, Cached: true})
-		warn := func(s string) { w.Warnings = append(w.Warnings, name+": "+s) }
-		err := walk(dir, nil, func(file string, data []byte) error {
-			rel := relative(dir, file)
-			if strings.Contains("/"+rel, "/testdata/") {
-				return nil
+	// Visit imported transitive dependencies once per module version. Keep
+	// workspace roots first and the order deterministic even for cyclic imports.
+	visited := map[string]bool{}
+	for len(visited) < len(p.versions) {
+		for _, key := range slices.Sorted(maps.Keys(p.versions)) {
+			if visited[key] {
+				continue
 			}
-			f, err := parser.ParseFile(token.NewFileSet(), rel, data, parser.SkipObjectResolution|parser.PackageClauseOnly)
+			visited[key] = true
+			name, version, _ := strings.Cut(key, "@")
+			if p.local[name] || version == "" {
+				continue
+			}
+			escaped, e := module.EscapePath(name)
+			v, ev := module.EscapeVersion(version)
+			if e != nil || ev != nil || module.Check(name, version) != nil {
+				continue
+			}
+			dir := filepath.Join(base, filepath.FromSlash(escaped+"@"+v))
+			if real, e := filepath.EvalSymlinks(dir); e != nil || real != dir || !cachedRPC(dir, name) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 			if err != nil {
-				warn(rel + " 解析失败")
-				return nil
+				continue
 			}
-			u := visit(root, repo, rel, path.Join(name, path.Dir(rel)), data, f)
-			u.cacheKey, u.cacheDir = key, dir
-			return nil
-		}, warn)
-		if err != nil {
-			warn("缓存目录不可读")
+			p.modules[dir], _ = modfile.Parse("go.mod", data, nil)
+			// Append roots without changing the indices of user-selected directories.
+			root, repo := len(w.Roots), len(w.Repositories)
+			w.Roots = append(w.Roots, "Go 缓存 · "+name+"@"+version)
+			w.Repositories = append(w.Repositories, Repository{Root: root, Path: ".", Modules: []Module{{".", name}}, Cached: true})
+			warn := func(s string) { w.Warnings = append(w.Warnings, name+": "+s) }
+			err = walk(dir, nil, func(file string, data []byte) error {
+				rel := relative(dir, file)
+				if strings.Contains("/"+rel, "/testdata/") {
+					return nil
+				}
+				f, err := parser.ParseFile(token.NewFileSet(), rel, data, parser.SkipObjectResolution|parser.ImportsOnly)
+				if err != nil {
+					warn(rel + " 解析失败")
+					return nil
+				}
+				u := visit(root, repo, rel, path.Join(name, path.Dir(rel)), data, f)
+				u.cacheKey, u.cacheDir = key, dir
+				for _, imp := range f.Imports {
+					name := lit(imp.Path)
+					if name != "" {
+						p.use(dir, name, u)
+					}
+				}
+				return nil
+			}, warn)
+			if err != nil {
+				warn("缓存目录不可读")
+			}
 		}
 	}
 }

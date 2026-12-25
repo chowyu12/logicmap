@@ -132,7 +132,8 @@ function render(g) {
       .filter(Boolean),
   );
   let flow =
-      services.size > 2 && g.ServiceFlow
+      g.ServiceFlow &&
+      (services.size > 2 || g.ServiceFlow.Nodes.some((n) => n.Kind === "并发"))
         ? g.ServiceFlow
         : g.StageFlow
           ? stageView(g)
@@ -365,11 +366,13 @@ function render(g) {
             panel.insertAdjacentHTML(
               "afterbegin",
               `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>${item.ServiceLane ? `<small>${esc(item.ServiceLane)}${item.Callee ? " → " + esc(item.Callee) + " · " + esc(item.RPC) : ""}</small>` : ""}
-         ${item.Resource ? resourceReport(item.Resource) : item.Database ? databaseReport(item.Database) : ""}
+         ${item.Boundary ? `<small>仅定位到客户端调用，未核实传输协议和下游实现。<br>接收者 · ${esc(item.Boundary.Receiver)}<br>声明依赖 · ${esc(item.Boundary.Module)}</small>` : ""}
+ ${item.VersionNote ? `<small>${esc(item.VersionNote)}</small>` : ""}
+ ${item.Resource ? resourceReport(item.Resource) : item.Database ? databaseReport(item.Database) : ""}
  ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
          ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
-         <small>${links.length ? "接下来" : "当前路径结束"}</small>
-         ${links.map((e) => `<button data-jump="${e.To}">${esc([e.Label, e.Transfer === "call" ? "gRPC 调用" : e.Transfer === "return" ? "返回 " + flow.Nodes[e.To - 1].ServiceLane : ""].filter(Boolean).join(" · ") || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`).join("")}</div>`,
+         <small>${item.Kind === "并发" ? "按启动位置查看任务" : links.length ? "接下来" : "当前路径结束"}</small>
+         ${links.map((e) => (e.Task ? `<button data-jump="${e.To}">${esc(e.Label)} · ${esc(e.Task)}</button>` : `<button data-jump="${e.To}">${esc([e.Label, e.Transfer === "call" ? "gRPC 调用" : e.Transfer === "return" ? "返回 " + flow.Nodes[e.To - 1].ServiceLane : ""].filter(Boolean).join(" · ") || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`)).join("")}</div>`,
             );
             const reverse = panel.querySelector("[data-redis-reverse]");
             if (reverse)

@@ -263,6 +263,7 @@ func indexScope(paths []string, visitSource sourceVisitor, target *TraceOptions)
 			var u *unit
 			if visitSource != nil {
 				u = visitSource(ri, id, rel, pkg, b, f)
+				u.moduleRoot = s.modRoot
 			}
 			for _, imp := range f.Imports {
 				if path, e := strconv.Unquote(imp.Path.Value); e == nil {

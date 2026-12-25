@@ -77,22 +77,43 @@ export function workflowLayout(graph, nodes, edges, compact = false) {
   let top = 50;
   const rows = [];
   const ordered = [...ranks].sort(([a], [b]) => a - b).map(([, rank]) => rank);
-  // Pair a single dispatch with its receiver on an otherwise empty row.
-  // Parallel arms retain separate ranks to avoid routing through another card.
+  // A burst of calls from the same lane already needs one row per
+  // dispatch. Place each receiver beside its own request in that row.
   if (compact) {
     const calls = new Map(
       edges.filter((e) => e.Transfer === "call").map((e) => [e.From, e.To]),
     );
-    for (let i = 1; i < ordered.length; i++) {
-      const a = ordered[i - 1],
-        b = ordered[i];
+    for (let i = 0; i < ordered.length - 1; i++) {
+      const senders = ordered[i],
+        receivers = ordered[i + 1];
       if (
-        a.length === 1 &&
-        b.length === 1 &&
-        calls.get(a[0].ID) === b[0].ID &&
-        role(a[0]) !== role(b[0])
+        !senders.length ||
+        !receivers.length ||
+        !senders.every((n) => role(n) === role(senders[0]))
       )
-        a.push(b.pop());
+        continue;
+      const targets = new Map(receivers.map((n) => [n.ID, n]));
+      const pairs = senders.map((n) =>
+        [n, targets.get(calls.get(n.ID))].filter(Boolean),
+      );
+      const paired = pairs.filter((p) => p.length === 2);
+      if (!paired.length || paired.some(([a, b]) => role(a) === role(b)))
+        continue;
+      if (
+        (paired.length > 1 &&
+          paired.length === senders.length &&
+          new Set(receivers.map(role)).size === receivers.length) ||
+        receivers.some(
+          (n) => n.Kind !== "仅客户端" && !paired.some((pair) => pair[1] === n),
+        ) ||
+        new Set(paired.map((p) => p[1].ID)).size !== paired.length
+      )
+        continue;
+      const rest = receivers.filter(
+        (n) => !paired.some((pair) => pair[1] === n),
+      );
+      ordered.splice(i, 2, ...pairs, rest);
+      i += pairs.length - 1;
     }
   }
   for (const rank of ordered) {

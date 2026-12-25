@@ -35,6 +35,10 @@ function renderWorkflow() {
       a.dataset.kind +
       (a.dataset.candidate === "true" ? " · 候选" : "");
     if (overview) {
+      if (a.dataset.kind === "仅客户端") {
+        card.style.borderColor = "#d99840";
+        card.style.background = "#fff5e2";
+      }
       card.style.width = "180px";
       card.style.padding = "7px 10px";
     }

@@ -106,3 +106,45 @@ func TestCacheVersionPerCaller(t *testing.T) {
 		}
 	}
 }
+
+func TestTransitiveVersionSelection(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("GOMODCACHE", cache)
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{
+		"go.mod": "module test.org/gateway\nrequire test.org/middle v1.0.1\nrequire test.org/ledger v1.1.0\n",
+		"entry.go": `package gateway
+ import "test.org/middle"
+ import "test.org/ledger"
+ func Entry(){middle.Forward()}
+ func Other(){ledger.Read()}`})
+	makeDep := func(dir, body, require string) {
+		writeFixture(t, filepath.Join(cache, "test.org/"+dir), map[string]string{
+			"go.mod":       "module test.org/" + strings.Split(dir, "@")[0] + "\nrequire google.golang.org/grpc v1.60.0\n" + require,
+			"client.pb.go": body + "\n// ServiceDesc\n"})
+	}
+	middle := func(extra string) {
+		makeDep("middle@v1.0.1", "package middle; import \"test.org/ledger\"; func Forward(){ledger.Read()}", "require test.org/ledger v1.0.0\n"+extra)
+	}
+	middle("")
+	makeDep("ledger@v1.1.0", "package ledger; func Read(){}", "")
+	trace := func() CallGraph {
+		t.Helper()
+		g, err := Trace([]string{root}, TraceOptions{Root: -1, Func: "Entry", Logic: true, Depth: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	if g := trace(); len(g.Nodes) != 3 || !g.Edges[1].Candidate || !strings.Contains(g.Edges[1].VersionNote, "v1.0.0") {
+		t.Fatalf("unlabelled alternative: %+v", g.Edges)
+	}
+	makeDep("ledger@v1.0.0", "package ledger; func Read(){}", "")
+	if g := trace(); len(g.Nodes) != 3 || !strings.HasSuffix(g.Roots[g.Nodes[2].Root], "ledger@v1.0.0") || g.Edges[1].Candidate {
+		t.Fatalf("wrong version: %+v", g.Edges)
+	}
+	middle("replace test.org/ledger => ../local\n")
+	if g := trace(); len(g.Nodes) != 2 {
+		t.Fatal("bypassed replace", g.Edges)
+	}
+}

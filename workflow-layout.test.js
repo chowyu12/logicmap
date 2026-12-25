@@ -206,3 +206,33 @@ test("loop exits after its calls", () => {
   ];
   assert.deepEqual(workflowRanks(nodes, edges, true), [0, 1, 2, 3]);
 });
+test("parallel requests to the same service share rows with their own receivers", () => {
+  const nodes = ["web", "web", "web", "web", "worker", "worker", "web"].map(
+    (ServiceLane, i) => ({ ID: i + 1, ServiceLane }),
+  );
+  const edges = [
+    [1, 2],
+    [1, 3],
+    [1, 4],
+    [2, 5, "call"],
+    [3, 6, "call"],
+    [4, 7],
+    [5, 7, "return"],
+    [6, 7, "return"],
+  ].map(([From, To, Transfer]) => ({ From, To, Transfer }));
+  const ranks = workflowRanks(nodes, edges, true);
+  const boxes = nodes.map((n, i) => ({
+    width: 180,
+    height: 60,
+    x: i,
+    y: ranks[i],
+  }));
+  workflowLayout({ node: (id) => boxes[id - 1] }, nodes, edges, true);
+  assert.equal(boxes[1].y, boxes[4].y);
+  assert.equal(boxes[2].y, boxes[5].y);
+  assert.ok(
+    boxes[4].y < boxes[5].y &&
+      boxes[5].y < boxes[3].y &&
+      boxes[3].y < boxes[6].y,
+  );
+});

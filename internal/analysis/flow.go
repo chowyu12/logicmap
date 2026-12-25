@@ -17,24 +17,30 @@ type BusinessFlow struct {
 	Edges    []FlowLink
 	Partial  bool
 }
+
+// ClientBoundary is evidence at the typed call site, not a resolved RPC.
+type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
-	ServiceLane                 string         `json:",omitempty"`
-	Callee                      string         `json:",omitempty"`
-	Service                     string         `json:",omitempty"`
-	RPC                         string         `json:",omitempty"`
-	Origin                      string         `json:",omitempty"`
-	Lane                        string         `json:",omitempty"`
-	Resource                    *Resource      `json:",omitempty"`
-	Database                    *DatabaseQuery `json:",omitempty"`
-	Steps                       []int          `json:",omitempty"`
-	SourceID                    int            `json:",omitempty"`
-	Details                     []FlowNode     `json:",omitempty"`
+	Boundary                    *ClientBoundary `json:",omitempty"`
+	VersionNote                 string          `json:",omitempty"`
+	ServiceLane                 string          `json:",omitempty"`
+	Callee                      string          `json:",omitempty"`
+	Service                     string          `json:",omitempty"`
+	RPC                         string          `json:",omitempty"`
+	Origin                      string          `json:",omitempty"`
+	Lane                        string          `json:",omitempty"`
+	Resource                    *Resource       `json:",omitempty"`
+	Database                    *DatabaseQuery  `json:",omitempty"`
+	Steps                       []int           `json:",omitempty"`
+	SourceID                    int             `json:",omitempty"`
+	Details                     []FlowNode      `json:",omitempty"`
 	resume                      int
 	ID, Function, Line, EndLine int
 	Kind, Text                  string
 	Candidate                   bool
 }
 type FlowLink struct {
+	Task     string `json:",omitempty"`
 	Transfer string `json:",omitempty"`
 	From, To int
 	Label    string
@@ -116,8 +122,8 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 			mark(e.To)
 		}
 	}
-	g.ServiceFlow = b.serviceProjection(incoming)
 	b.resolver = r
+	g.ServiceFlow = b.serviceProjection(incoming)
 	b.keys = &redisIndex{graph: b, ids: map[*method]int{}}
 	for i, m := range methods {
 		b.keys.ids[m] = i

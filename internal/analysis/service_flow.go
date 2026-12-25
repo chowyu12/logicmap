@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"path"
 	"strings"
 )
 
-// Project only calls that lead to a resolved RPC. Build this independently of
+// Project paths to resolved RPCs and typed client boundaries. Build this independently of
 // implementation expansion so a long first branch cannot hide later services.
 type serviceWalk struct {
 	*flowBuilder
-	relevant []bool
-	budget   int
+	relevant    []bool
+	budget      int
+	versionNote string
 }
 
 func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
@@ -22,6 +24,11 @@ func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
 		if !relevant[i] {
 			queue = append(queue, i)
 			relevant[i] = true
+		}
+	}
+	for i, m := range b.methods {
+		if b.resolver.unresolved[m] {
+			mark(i)
 		}
 	}
 	for _, e := range b.graph.Edges {
@@ -41,7 +48,7 @@ func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
 	copy.BusinessFlow = BusinessFlow{Overview: true, Partial: b.graph.Truncated}
 	copy.active = make([]bool, len(b.methods))
 	copy.serviceLane = copy.serviceName(0, "")
-	w := serviceWalk{&copy, relevant, 4096}
+	w := serviceWalk{flowBuilder: &copy, relevant: relevant, budget: 4096}
 	m := b.methods[0]
 	title := m.loc.Name
 	end := "返回调用方"
@@ -108,12 +115,24 @@ func (w *serviceWalk) method(i, next int) int {
 }
 
 func (w *serviceWalk) invoke(i int, c *ast.CallExpr, next int) int {
+	if client := w.resolver.boundaries[c]; client != nil {
+		mod, _, _ := strings.Cut(client.Module, "@")
+		id := w.add(i, c, "仅客户端", path.Base(mod)+" · "+client.Method, next)
+		w.Nodes[id-1].Boundary = client
+		return id
+	}
 	var choices []int
 	for _, edge := range w.calls[i][c.Lparen] {
 		start := next
+		previous := w.versionNote
+		if edge.VersionNote != "" {
+			w.versionNote = edge.VersionNote
+		}
 		if edge.RPC == "" {
 			start = w.method(edge.To, next)
 		} else {
+			note := w.versionNote
+			w.versionNote = ""
 			caller := w.serviceLane
 			target := w.serviceName(edge.To, edge.RPC)
 			w.serviceLane = target
@@ -134,8 +153,10 @@ func (w *serviceWalk) invoke(i int, c *ast.CallExpr, next int) int {
 			n := &w.Nodes[start-1]
 			n.RPC = edge.RPC
 			n.Callee = target
-			n.Candidate = edge.Candidate
+			n.Candidate = edge.Candidate || note != ""
+			n.VersionNote = note
 		}
+		w.versionNote = previous
 		if start != next {
 			choices = append(choices, start)
 		}
@@ -199,6 +220,10 @@ func (w *serviceWalk) hasService(i int, node ast.Node) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
+			if w.resolver.boundaries[call] != nil {
+				found = true
+				return false
+			}
 			for _, edge := range w.calls[i][call.Lparen] {
 				if edge.RPC != "" || w.relevant[edge.To] {
 					found = true
@@ -444,20 +469,46 @@ func (w *serviceWalk) block(i int, list []ast.Stmt, next, ret int) int {
 		}
 		join := w.add(i, wait, "汇合", "等待全部任务完成", next)
 		var starts []int
+		var titles []string
+		resolved, clients, alternatives := 0, 0, 0
 		for k := len(tasks) - 1; k >= 0; k-- {
+			before := len(w.Edges)
 			if id := w.launch(i, tasks[k], join); id != join {
+				names, hasRPC, alternate := w.taskTargets(id, before)
+				if alternate {
+					alternatives++
+				} else if hasRPC {
+					resolved++
+				} else if len(names) > 0 {
+					clients++
+				} else {
+					continue
+				}
+				title := fmt.Sprintf("L%d · %s", w.methods[i].src.line(tasks[k]), strings.Join(names, "、"))
 				if guard := guards[tasks[k]]; guard != nil {
 					frame := flowFrame{flowBuilder: w.flowBuilder, id: i, logicReader: logicReader{f: w.methods[i].src}, names: map[string]string{}}
-					choice := w.add(i, guard, "判断", frame.phrase(guard), 0)
+					condition := frame.phrase(guard)
+					title += " · 条件：" + condition
+					choice := w.add(i, guard, "判断", condition, 0)
 					w.link(choice, id, "是")
 					w.link(choice, join, "否")
 					id = choice
 				}
 				starts = append(starts, id)
+				titles = append(titles, title)
 			}
 		}
 		if len(starts) > 0 {
-			text := fmt.Sprintf("并发任务 %d 个 · 展示 %d 条跨服务分支", len(tasks), len(starts))
+			text := fmt.Sprintf("并发 %d 项 · 实现 %d", len(tasks), resolved)
+			if alternatives > 0 {
+				text += fmt.Sprintf(" · 版本候选 %d", alternatives)
+			}
+			if clients > 0 {
+				text += fmt.Sprintf(" · 仅客户端 %d", clients)
+			}
+			if len(tasks) > len(starts) {
+				text += fmt.Sprintf(" · 未识别跨服务调用 %d", len(tasks)-len(starts))
+			}
 			if batch {
 				text = "按列表并发调用"
 			}
@@ -468,10 +519,48 @@ func (w *serviceWalk) block(i int, list []ast.Stmt, next, ret int) int {
 					label = fmt.Sprintf("并发 %d", index+1)
 				}
 				w.link(fork, start, label)
+				w.Edges[len(w.Edges)-1].Task = titles[index]
 			}
 			next = fork
 		}
 		j = k + 1
 	}
 	return next
+}
+
+// Inspect only reachable steps created by this task, stopping at the shared
+// continuation. The builder creates steps backwards and can leave dead nodes.
+func (w *serviceWalk) taskTargets(start, firstEdge int) ([]string, bool, bool) {
+	adj := map[int][]int{}
+	for _, e := range w.Edges[firstEdge:] {
+		adj[e.From] = append(adj[e.From], e.To)
+	}
+	seen := map[int]bool{}
+	var names []string
+	hasRPC, alternate := false, false
+	var walk func(int)
+	walk = func(id int) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		n := w.Nodes[id-1]
+		if n.RPC != "" {
+			hasRPC = true
+			text := n.Callee + " · " + n.RPC[strings.LastIndex(n.RPC, ".")+1:]
+			if n.VersionNote != "" {
+				alternate = true
+				text += "（版本候选）"
+			}
+			names = append(names, text)
+		}
+		if n.Boundary != nil {
+			names = append(names, n.Text+"（仅客户端）")
+		}
+		for _, to := range adj[id] {
+			walk(to)
+		}
+	}
+	walk(start)
+	return names, hasRPC, alternate
 }

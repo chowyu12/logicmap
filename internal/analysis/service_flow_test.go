@@ -50,3 +50,51 @@ func TestServicePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestParallelClientBoundaries(t *testing.T) {
+	roots, o := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{
+		"go.mod": "module example.org/web\nrequire example.org/missing v1.2.3\n",
+		"run.go": `package web
+ import payments "example.org/missing/sdk"
+ type Dependencies struct{ Billing payments.Reader }
+ func Run(d *Dependencies){
+  g.Go(func(){Direct()})
+  g.Go(func(){d.Billing.Read(ctx,&payments.ReadRequest{})})
+  g.Go(func(){d.Billing.Read(ctx,&payments.ReadRequest{})})
+  g.Go(func(){d.Billing.Write(ctx,&payments.Unrelated{})})
+  g.Wait()
+ }`})
+	o.Func = "Run"
+	o.Logic = true
+	g, err := Trace(roots, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := g.ServiceFlow
+	if f == nil {
+		t.Fatal("no overview")
+	}
+	clients, tasks, calls := 0, 0, 0
+	lines := map[int]bool{}
+	for _, n := range f.Nodes {
+		if n.Boundary != nil {
+			clients++
+			lines[n.Line] = true
+			if n.RPC != "" || n.Callee != "" || n.Boundary.Module != "example.org/missing@v1.2.3" || n.Boundary.Method != "Read" {
+				t.Fatal(n)
+			}
+		}
+	}
+	for _, e := range f.Edges {
+		if e.Task != "" {
+			tasks++
+		}
+		if e.Transfer == "call" {
+			calls++
+		}
+	}
+	if clients != 2 || len(lines) != 2 || tasks != 3 || calls != 1 {
+		t.Fatalf("clients=%d lines=%v tasks=%d calls=%d", clients, lines, tasks, calls)
+	}
+}

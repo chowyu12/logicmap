@@ -22,6 +22,7 @@ const hue = (k) =>
     HTTP: "purple",
     回调: "gold",
     并发: "blue",
+    仅客户端: "gold",
     汇合: "green",
     异步: "gold",
     下游处理: "purple",
@@ -53,6 +54,7 @@ function detailLabel(steps) {
 }
 
 function dependencyName(n) {
+  if (n.Boundary) return n.ServiceLane + " → " + n.Text + "（仅客户端）";
   if (n.RPC)
     return n.Callee
       ? n.ServiceLane + " → " + n.Callee + " · gRPC " + n.RPC.split(".").at(-1)
@@ -82,7 +84,9 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
         ? "core"
         : "full";
   const lanes = Nodes.some((n) => n.ServiceLane) || mode === "stage";
-  const resources = Nodes.filter((n) => n.Database || n.Resource || n.RPC);
+  const resources = Nodes.filter(
+    (n) => n.Database || n.Resource || n.RPC || n.Boundary,
+  );
   const jumps =
     flow.StageCount || flow.Overview
       ? Nodes
@@ -117,7 +121,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
  ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.RPC || n.Text)}">${n.ID} · ${esc(dependencyName(n))}</button>`).join("")}</div>` : ""}
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
- <div class="flowInfo">${flow.Overview ? "紫色实线调用 · 绿色虚线返回 · 仅展示已解析的跨服务路径" : flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
+ <div class="flowInfo">${flow.Overview ? "紫色实线调用 · 绿色虚线返回 · 橙色「仅客户端」未确认下游实现" : flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
     paper = q(".flowPaper"),
     space = q(".flowSpace"),
@@ -138,7 +142,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   plane.classList.toggle("swim", !!lanes);
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(flow.Overview ? serviceLabel(n.Text) : n.Text)}</b>${n.Callee && !flow.Overview ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.VersionNote ? " · 版本候选" : n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(flow.Overview ? serviceLabel(n.Text) : n.Text)}</b>${n.Callee && !flow.Overview ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)

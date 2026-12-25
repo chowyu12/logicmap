@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 type TraceOptions struct {
@@ -26,6 +28,7 @@ type Location struct {
 	Line       int
 }
 type CallEdge struct {
+	VersionNote                      string `json:",omitempty"`
 	pos                              token.Pos
 	From, To, Line                   int
 	Kind                             string
@@ -56,6 +59,7 @@ type CallGraph struct {
 	Truncated    bool
 }
 type unit struct {
+	moduleRoot      string
 	cacheDir        string
 	cacheKey        string
 	requires        map[string]string
@@ -101,14 +105,18 @@ type registration struct {
 	loc  Location
 }
 type resolver struct {
-	dirs     map[string]*unit
-	packages map[string][]*unit
-	special  []*source
-	entries  []*source
-	services map[named]service
-	bindings map[Location][]registration
-	pending  map[Location][]registrationSite
-	config   TraceOptions
+	boundaries    map[*ast.CallExpr]*ClientBoundary
+	unresolved    map[*method]bool
+	entryVersions map[string]string
+	alternatives  map[[2]string]string
+	dirs          map[string]*unit
+	packages      map[string][]*unit
+	special       []*source
+	entries       []*source
+	services      map[named]service
+	bindings      map[Location][]registration
+	pending       map[Location][]registrationSite
+	config        TraceOptions
 }
 
 func (f *source) line(n ast.Node) int { return f.set.PositionFor(n.Pos(), false).Line }
@@ -290,6 +298,23 @@ func (r *resolver) imports(f *source, id string) []*unit {
 		}
 		if p.cacheKey == "" || p.cacheKey == want {
 			matched = append(matched, p)
+		}
+	}
+	// For a missing transitive version only, retain the entry module's
+	// explicitly imported version as a labelled candidate. Never pick an
+	// arbitrary package from another checkout or bypass a replace directive.
+	if len(matched) == 0 && want != "" && f.cacheKey != "" {
+		alt := r.entryVersions[f.imports[id]]
+		name, version, _ := strings.Cut(want, "@")
+		other, selected, _ := strings.Cut(alt, "@")
+		if name != other || semver.Compare(selected, version) <= 0 {
+			return nil
+		}
+		for _, u := range targets {
+			if alt != "" && u.cacheKey == alt {
+				matched = append(matched, u)
+				r.alternatives[[2]string{f.cacheKey, alt}] = "缺少 " + want + "，入口依赖候选 " + alt
+			}
 		}
 	}
 	return matched
@@ -537,6 +562,20 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 	if len(entries) > 1 {
 		return graph, fmt.Errorf("入口 %s 匹配 %d 个函数，请用 -root、-file 和 -line 限定入口", o.Func, len(entries))
 	}
+	r.boundaries = map[*ast.CallExpr]*ClientBoundary{}
+	r.unresolved = map[*method]bool{}
+	r.entryVersions = map[string]string{}
+	r.alternatives = map[[2]string]string{}
+	for _, u := range r.dirs {
+		if u.repo == entries[0].src.repo && u.moduleRoot == entries[0].src.moduleRoot {
+			for imp, key := range u.requires {
+				if old, ok := r.entryVersions[imp]; ok && old != key {
+					key = ""
+				}
+				r.entryVersions[imp] = key
+			}
+		}
+	}
 	r.discover()
 	queue := []*method{entries[0]}
 	ids := map[*method]int{entries[0]: 0}
@@ -575,6 +614,13 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 			}
 			e.From = i
 			e.To = id
+			if note := r.alternatives[[2]string{m.src.cacheKey, dst.src.cacheKey}]; note != "" {
+				e.VersionNote = note
+				e.Candidate = true
+				if !slices.Contains(graph.Warnings, note) {
+					graph.Warnings = append(graph.Warnings, note)
+				}
+			}
 
 			graph.Edges = append(graph.Edges, e)
 		}, func(line int, name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) })
@@ -661,7 +707,11 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 			gap(sel.Sel.Name, "客户端构造函数不在工作区")
 		}
 		if len(targets) == 0 && isSel && f.imports[ident(sel.X)] == "" {
-			if typ := r.externalField(f, sel.X, vars); typ != "" {
+			if typ, key := r.externalField(f, sel.X, vars); typ != "" {
+				if r.boundaries != nil && key != "" && matchesRequest(f, call, typ, sel.Sel.Name) {
+					r.boundaries[call] = &ClientBoundary{Module: key, Receiver: typ, Method: sel.Sel.Name}
+					r.unresolved[m] = true
+				}
 				gap(sel.Sel.Name, "工作区外 · "+typ)
 				return
 			}
@@ -672,29 +722,29 @@ func (r *resolver) calls(m *method, add func(*method, CallEdge), miss func(int, 
 
 // externalField identifies the boundary of a typed dependency without
 // inventing an implementation for a package missing from the workspace.
-func (r *resolver) externalField(f *source, recv ast.Expr, vars env) string {
+func (r *resolver) externalField(f *source, recv ast.Expr, vars env) (string, string) {
 	field, ok := recv.(*ast.SelectorExpr)
 	if !ok {
-		return ""
+		return "", ""
 	}
 	owners := r.infer(f, field.X, vars, 0)
 	if len(owners) != 1 {
-		return ""
+		return "", ""
 	}
 	owner := owners[0]
 	info, ok := owner.pkg.fields[owner.name][field.Sel.Name]
 	if !ok {
-		return ""
+		return "", ""
 	}
 	typ, ok := bare(info.expr).(*ast.SelectorExpr)
 	if !ok {
-		return ""
+		return "", ""
 	}
 	pkg := info.file.imports[ident(typ.X)]
-	if pkg == "" || len(r.packages[pkg]) != 0 {
-		return ""
+	if pkg == "" || len(r.imports(info.file, ident(typ.X))) != 0 {
+		return "", ""
 	}
-	return pkg + "." + typ.Sel.Name
+	return pkg + "." + typ.Sel.Name, info.file.requires[pkg]
 }
 
 func (r *resolver) parseSource(f *source) bool {
@@ -724,4 +774,22 @@ func (r *resolver) parseSource(f *source) bool {
 		f.imports[name] = p
 	}
 	return true
+}
+
+// A typed receiver and a matching request literal are evidence of a
+// client boundary, not proof of gRPC, a registration or a service name.
+func matchesRequest(f *source, call *ast.CallExpr, receiver, method string) bool {
+	if len(call.Args) < 2 {
+		return false
+	}
+	req, ok := bare(call.Args[1]).(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	t, ok := req.Type.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg := f.imports[ident(t.X)]
+	return pkg != "" && strings.HasPrefix(receiver, pkg+".") && strings.LastIndex(receiver, ".") == len(pkg) && (t.Sel.Name == method+"Req" || t.Sel.Name == method+"Request")
 }
