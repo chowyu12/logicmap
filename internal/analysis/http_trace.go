@@ -132,6 +132,10 @@ func (b *flowBuilder) resolveHTTP() {
 		paths, hosts, wanted := observedPaths(b, h.config, live.snapshot.docs)
 		live.err = live.gateway(paths, hosts, wanted...)
 		if live.err != nil {
+			if h.r.config.SKU != "" {
+				live.summary.GatewayWarning = live.err.Error()
+				live.err = nil
+			}
 			return
 		}
 	}

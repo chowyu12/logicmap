@@ -365,3 +365,10 @@ body:has(#trace:not(:empty)) #project {
 .upstreamReport .guard { display:block; color: #92400e; margin-bottom: 6px; }
 .upstreamReport details { margin-top: 6px; padding: 5px 9px; border-radius: 6px; background: white; font-size: 13px; }
 .upstreamReport summary { cursor: pointer; color: #2354c5; }
+#trace .skuDialog .skuSearch { position: static; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.skuSearch input[inputmode] { flex: 1; min-width: 180px; padding: 9px; border: 1px solid #c3d3ec; border-radius: 7px; }
+.skuSearch label { white-space: nowrap; }
+.skuDialog summary { color: #2354c5; cursor: pointer; padding-top: 9px; }
+.skuDialog ol { border-left: 2px solid #d5e0ff; margin-left: 6px; }
+.skuDialog .upstreamReport b { display: inline-block; margin-top: 6px; }
+.skuDialog .upstreamReport div { font-family: monospace; }

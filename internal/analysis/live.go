@@ -30,6 +30,7 @@ type liveQuery struct {
 	Limit   int
 }
 type liveService struct {
+	prefixes                            []string
 	switches                            []string
 	Namespace                           string
 	Module, Workload, Image, TagPattern string
@@ -37,6 +38,7 @@ type liveService struct {
 	Apollo                              liveQuery
 }
 type liveProfile struct {
+	Shards              *liveQuery
 	Upstreams           *liveQuery
 	Discovery           *discoveryRules
 	GatewayFallback     *liveQuery
@@ -248,7 +250,7 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 			return d, errors.New("发布配置格式无效")
 		}
 		for _, p := range pairs {
-			if !slices.Contains(s.Keys, p.Key) && !slices.Contains(s.switches, p.Key) {
+			if !slices.Contains(s.Keys, p.Key) && !slices.Contains(s.switches, p.Key) && !slices.Contains(s.prefixes, p.Key) {
 				continue
 			}
 			var v string
@@ -266,6 +268,15 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 		d.source += " · 发布 " + r.ReleaseID.String()
 	} else if profileName.MatchString(r.ReleaseKey) {
 		d.source += " · 发布 " + r.ReleaseKey
+	}
+	d.skuPrefixes = map[string]string{}
+	for _, key := range s.prefixes {
+		if v, ok := values[key]; ok {
+			if !safePrefix.MatchString(v) {
+				v = ""
+			}
+			d.skuPrefixes[key] = v
+		}
 	}
 	d.switches = map[string]string{}
 	for _, key := range s.switches {
@@ -368,7 +379,10 @@ func (run *liveRun) gateway(paths, hosts []string, wanted ...gatewayRoute) error
 	slices.Sort(hosts)
 	hosts = slices.Compact(hosts)
 	if err := run.queryGateway(run.profile.Gateway, paths, hosts); err != nil {
-		return err
+		if run.profile.GatewayFallback == nil || len(wanted) == 0 {
+			return err
+		}
+		run.summary.GatewayWarning = "主网关查询失败 · " + err.Error()
 	}
 	run.summary.Routes = len(run.snapshot.Routes)
 	if q := run.profile.GatewayFallback; q != nil {
@@ -385,7 +399,7 @@ func (run *liveRun) gateway(paths, hosts []string, wanted ...gatewayRoute) error
 			slices.Sort(missing)
 			slices.Sort(domains)
 			if err := run.queryGateway(*q, slices.Compact(missing), slices.Compact(domains)); err != nil {
-				run.summary.GatewayWarning = "补充网关查询失败 · " + err.Error()
+				run.summary.GatewayWarning = strings.TrimSpace(run.summary.GatewayWarning + " 补充网关查询失败 · " + err.Error())
 			}
 		}
 	}

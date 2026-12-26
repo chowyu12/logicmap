@@ -13,6 +13,8 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	shardField                string
+	sku                       *skuRule
 	Engine                    string   `json:",omitempty"`
 	Operation                 string   `json:",omitempty"`
 	Writes                    []string `json:",omitempty"`
@@ -978,6 +980,7 @@ func (b *flowBuilder) bindModelTable(q *DatabaseQuery, id int, call *ast.CallExp
 			if table == "" {
 				table = "动态表"
 				if field, ok := arg.(*ast.SelectorExpr); ok && arg.Pos() >= ctor.Pos() && arg.End() <= ctor.End() {
+					q.shardField = field.Sel.Name
 					table += "（按 " + caller.src.text(field) + " 选择）"
 				}
 			}

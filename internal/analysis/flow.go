@@ -132,6 +132,9 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 		b.keys.ids[m] = i
 	}
 	b.discoverQueries(mark)
+	if r.config.SKU != "" {
+		b.skuRules()
+	}
 	b.discoverResources(mark)
 	b.resolveHTTP()
 	g.ServiceFlow = b.serviceProjection(incoming)

@@ -135,7 +135,7 @@ var workflowLayoutJS string
 var workflowExportJS string
 
 // Native disclosures and fragment links work without JavaScript or a CDN.
-func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.LiveSummary) error {
+func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.LiveSummary, sku []analysis.SKUTrace) error {
 	paths := map[int][]analysis.FlowLink{}
 	for _, e := range core.Edges {
 		paths[e.From] = append(paths[e.From], e)
@@ -145,6 +145,7 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 		links[e.From] = append(links[e.From], e)
 	}
 	t := template.Must(template.New("flow").Funcs(template.FuncMap{
+		"sku":    func() []analysis.SKUTrace { return sku },
 		"live":   func() *analysis.LiveSummary { return live },
 		"viewer": func() template.JS { return template.JS(workflowLayoutJS + "\n" + workflowExportJS) },
 		"step":   func(id int) analysis.FlowNode { return core.Nodes[id-1] },
@@ -155,6 +156,11 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 	}).Parse(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LogicMap · {{title .Entry}}</title>
 <style>body{background:#f4f7fc;color:#203751;font:15px/1.6 system-ui;max-width:920px;margin:3em auto;padding:0 16px}article{background:white;border:1px solid #d9e3f2;border-left:5px solid #6288cf;border-radius:14px;padding:16px 22px;margin:16px 0;scroll-margin:16px;overflow-wrap:anywhere}article[data-role="数据访问"]{border-left:5px solid #159572}article[data-role="服务调用"]{border-left:5px solid #8859c8}article[data-role="业务判断"]{border-left:5px solid #cf8012}article:target{outline:2px solid #406afa}small,summary{color:#4c669b}summary{cursor:pointer}a{display:block;color:#2357c8;background:#f2f6ff;border-radius:6px;padding:7px 10px;margin-top:8px;text-decoration:none}a:hover{background:#e5edff}h3{margin:5px 0}details{padding:8px 0}li{margin:4px 0}#viewport{overflow:auto;max-height:72vh;margin-top:16px;border:1px solid #d9e3f2;border-radius:14px;background:#fff}#diagram{position:relative;margin:auto}#diagram b{position:absolute;top:0;height:100%;text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#f2f6ff;padding-top:10px;box-sizing:border-box;color:#39557c}#diagram b:nth-of-type(2){background:#f8f5fe}#diagram b:nth-of-type(3){background:#ecf9f6}#diagram a{position:absolute;width:246px;box-sizing:border-box;margin:0;background:white;border:1px solid #bbcdf1;border-left:4px solid #3968bf;color:#193652;overflow-wrap:anywhere;padding:9px 13px;font-size:14px;z-index:2}#diagram small{display:block}#diagram a:hover{outline:2px solid #406afa}#diagram a[data-role="数据访问"]{border-color:#159572}#diagram a[data-role="业务判断"]{border-color:#c48114}#routes{position:absolute;z-index:1;pointer-events:none}</style>
 <h2>{{title .Entry}}</h2>{{if .Overview}}服务总览 · 紫色实线表示调用，绿色虚线表示返回 · 网关记录按路径汇总，处理函数由源码推断{{else}}业务流程 · {{len .Nodes}} 个阶段 · 点击阶段展开判断和处理步骤{{end}}{{if .Partial}} · 部分流程未解析{{end}}
+{{range sku}}<article><b>SKU {{.SKU}} · 供应商 {{.SupplierID}}</b> {{.Formula}}<p>{{.Module}} · {{.Namespace}} {{.ConfigPrefix}}</p>
+{{if .Table}}物理表 {{.Table}} · {{.TableSource}}{{end}} {{.Issue}} {{if .Candidate}}源码示例候选 {{.Candidate}}（待核实）{{end}}
+{{if .RedisKey}}<p>Redis MGET · {{.RedisKey}} · {{.RedisSource}}</p>{{end}}
+{{if .Filter}}缓存未命中时查询 · {{.Filter}}{{end}} {{if .TTL}} · 最多 {{.Limit}} 项回写，过期参数 {{.TTL}}{{end}}
+{{range .Paths}}<details><summary>调用路径 · {{.Guard}}</summary>{{range .Steps}}<div>{{.}}</div>{{end}}</details>{{end}}</article>{{end}}
 {{with live}}<details><summary>HTTP 路由 · {{len .Requests}} 个调用位置 · {{.Paths}} 条网关查询路径</summary>
 {{if .GatewayWarning}}<p>{{.GatewayWarning}}</p>{{end}}
 {{range .Requests}}<p><b>{{.Method}} {{.Host}}{{.Path}}</b> · {{.Status}} {{.Service}} {{.Gateway}}{{if .Hits}} 近 {{.Hours}} 小时 {{.Hits}} 次{{end}}<br>{{.Module}} {{.Config}} · {{.Site.Path}} L{{.Site.Line}}</p>{{with .Implementation}}<p>{{.Note}}</p>{{with .Route.Upstream}}<p>{{.Address}} → {{.Namespace}}/{{.Service}} · {{.Workload}} · {{.Module}}@{{.Revision}} {{.Issue}}</p>{{end}}
@@ -186,6 +192,35 @@ func (f flowFormat) output(w io.Writer, g analysis.CallGraph, flow, jsonMode boo
 			status = d.Error
 		}
 		fmt.Fprintln(os.Stderr, d.Module, status)
+	}
+	if !jsonMode && (!flow || f.db) {
+		for _, s := range g.SKU {
+			fmt.Fprintf(w, "SKU %s · %s\n", s.SKU, s.Module)
+			if s.SupplierID != "" {
+				fmt.Fprintf(w, "  供应商 ID %s · %s · %s / %s*\n", s.SupplierID, s.Formula, s.Namespace, s.ConfigPrefix)
+			}
+			if s.Table != "" {
+				fmt.Fprintln(w, "  物理表", s.Table, "·", s.TableSource)
+			}
+			if s.Issue != "" {
+				fmt.Fprintln(w, "  待核实 ·", s.Issue)
+			}
+			if s.Candidate != "" {
+				fmt.Fprintln(w, "  源码示例候选（非生产确认）·", s.Candidate)
+			}
+			if s.RedisKey != "" {
+				fmt.Fprintln(w, "  Redis MGET ·", s.RedisKey, "·", s.RedisSource)
+			}
+			if s.Filter != "" {
+				fmt.Fprintln(w, "  缓存未命中时查询 ·", s.Filter)
+			}
+			if s.TTL > 0 {
+				fmt.Fprintf(w, "  批量回写上限 %d 项 · 过期参数 %d\n", s.Limit, s.TTL)
+			}
+			for _, p := range s.Paths {
+				fmt.Fprintln(w, "  调用链 ·", p.Guard, strings.Join(p.Steps, " → "))
+			}
+		}
 	}
 	if g.Live != nil && !jsonMode && (!flow || f.db) {
 		l := g.Live
@@ -334,7 +369,7 @@ func (f flowFormat) output(w io.Writer, g analysis.CallGraph, flow, jsonMode boo
 		}
 	}
 	if f.html {
-		return writeFlowHTML(w, g.Flow, g.CoreFlow, g.Live)
+		return writeFlowHTML(w, g.Flow, g.CoreFlow, g.Live, g.SKU)
 	}
 	if flow && !jsonMode {
 		return writeFlow(w, g)

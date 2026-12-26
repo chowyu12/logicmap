@@ -513,6 +513,30 @@ logicmap api trace POST /orders -live default -depth 32 -json . | jq '.Live | {P
 - 仅向已配置的网关日志源查询有发布配置依据的主机及确定路径。源码中的固定地址单独显示。可在私有实时配置中增加与 `gateway` 同结构的 `gatewayFallback`，两者可用 `name` 标明来源，`hours` 指定 1–168 小时的窗口，省略则沿用顶层值。
 - 主来源缺少相同主机、方法、路径的记录时才补查，已有命中不重复计数。补查失败保留主结果并显示警告。若上游标识仅回显请求主机，保留流量证据并跳过服务及数据库归属推断。日志聚合次数包含其他调用方的请求。
 
+#### 按 SKU 解析动态分表
+
+在 App 打开 API 调用链，点击「SKU 分表」，输入数字 SKU。勾选「实时配置」可沿已发现的部署和 Apollo 应用核实配置。点击「选择分表配置」可补充有读取权限的本地快照。原始 SKU 在本机解析，不作为 Apollo 查询参数，也不会发起业务请求或访问数据库。
+
+```sh
+logicmap api trace POST /catalog/lookup -sku 2180001 -depth 32 -live default -db .
+logicmap api trace POST /catalog/lookup -sku 2180001 -sku-config ./catalog.json -json . | jq '.SKU'
+```
+
+分析器从可达 Go 方法及 go.mod 指向的已缓存依赖提取十进制前缀长度、编号偏移、配置命名空间、JSON 字段、键拼接与缓存过期参数。支持按供应商分组、构造模型时传入表名、按 SKU 集合查询的模式。调用链保留已解析的 HTTP 和 gRPC 跳转，以及可确认的配置开关条件。每次输入模拟单个 SKU，不代表实际命中缓存或执行 SQL。
+
+私有实时配置可增加 `shards`，使用与 `gateway` 相同的只读命令格式。命令可引用 `{{app}}`、`{{namespace}}`、`{{prefix}}`，返回包含 `key`、`value` 的数组，其中分表值是 JSON 字符串。Redis 前缀沿用应用当前发布。仅在可读记录的供应商 ID 和表字段匹配时展示物理表。脱敏或缺失时，源码注释里的示例仅作为待核实候选，冲突时不选表。
+
+本地 JSON 示例假设源码的前 3 位减 200 得到供应商编号，分表项前缀为 `partition.`。实际配置名和字段名需与所分析的代码一致。
+
+```json
+{
+  "sources": [
+    {"namespace":"inventory","configurations":{"partition.west":"{\"vendor\":18,\"relation\":\"west_goods\"}"}},
+    {"configurations":{"cachePrefix":"catalog"}}
+  ]
+}
+```
+
 #### 从网关上游定位 Kubernetes 服务
 
 网关日志只能回显原主机时，可以在网关聚合中增加 `address`（单个上游 IP 和端口）及可选的 `backend`（重写后路径，去掉查询参数），并按两者分组。私有实时配置增加以下数据源，沿用 `discovery.modulePrefix` 和 `tagPattern`。

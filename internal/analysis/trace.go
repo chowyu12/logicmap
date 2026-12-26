@@ -15,6 +15,7 @@ import (
 )
 
 type TraceOptions struct {
+	SKU, SKUConfig    string
 	upstream          bool
 	LiveProfile       string
 	live              *liveRun
@@ -49,6 +50,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	SKU            []SKUTrace       `json:",omitempty"`
 	Live           *LiveSummary     `json:",omitempty"`
 	MissingModules []string         `json:",omitempty"`
 	Downloads      []Download       `json:",omitempty"`

@@ -76,7 +76,10 @@ export async function openTrace(entry, fetchDeps = false) {
       { ...entry, fetchDeps, live, httpConfig: routeFile },
     );
     if (fetchDeps || live) traces.clear();
-    if (id === generation) render(graph, entry);
+    if (id === generation) {
+      render(graph, entry);
+      if (entry.sku) skuDialog(graph, entry);
+    }
   } catch (error) {
     if (id === generation) {
       const message = document.createElement("p");
@@ -369,7 +372,7 @@ function render(g, entry) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}${liveInfo ? `<button data-mappings>服务映射 · ${mappingCount}</button>` : ""}<button data-live title="${esc(liveTitle)}">${liveInfo ? "刷新 · " + esc(liveInfo.Environment) : "实时追踪"}</button><button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${liveInfo ? "退出实时" : routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${g.API ? `<button data-sku>SKU 分表</button>` : ""}${fetchButton}${liveInfo ? `<button data-mappings>服务映射 · ${mappingCount}</button>` : ""}<button data-live title="${esc(liveTitle)}">${liveInfo ? "刷新 · " + esc(liveInfo.Environment) : "实时追踪"}</button><button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${liveInfo ? "退出实时" : routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">${liveInfo ? "主网关近 " + liveInfo.Hours + "h · " + esc(new Date(liveInfo.ObservedAt).toLocaleTimeString()) : "静态推断 · 随索引刷新"}</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -614,6 +617,7 @@ function render(g, entry) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("sku" in d) return skuDialog(g,entry);
     if ("mappings" in d) return mappingDialog(liveInfo);
     if ("live" in d) {
       live = true;
@@ -702,4 +706,58 @@ function render(g, entry) {
   };
   draw(false);
   menu();
+}
+
+function skuDialog(g, entry) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "mappingDialog skuDialog";
+  dialog.setAttribute("aria-label", "SKU 分表追踪");
+  let file = entry.skuConfig || "";
+  dialog.innerHTML = `<form method="dialog"><strong>SKU 分表追踪</strong><button>关闭</button></form>
+    <div>${esc(g.API.Method)} ${esc(g.API.Path)}</div>
+    <form class="skuSearch">
+      <input aria-label="SKU" inputmode="numeric" required pattern="[0-9]{1,32}" maxlength="32" placeholder="输入数字 SKU" value="${esc(entry.sku || "")}">
+      <label><input type="checkbox" ${live ? "checked" : ""}> 实时配置</label>
+      <button type="button" class="file"></button>
+      <button type="submit" class="primary">解析 SKU</button>
+    </form>
+    <small class="skuHint">只读解析，不调用业务接口或查询 Redis、数据库。可选择本地 Apollo 配置补充分表信息。</small>
+    ${g.Live?.GatewayWarning ? `<p>${esc(g.Live.GatewayWarning)}</p>` : ""}
+    ${(g.SKU || []).map(s => `<article>
+      ${s.SupplierID ? `<b>供应商 ID　${esc(s.SupplierID)}</b>　${esc(s.Formula)}<br><small>${esc(s.Module)} · ${esc(s.Namespace)} / ${esc(s.ConfigPrefix)}*</small>` : ""}
+      ${s.Issue ? `<p>${esc(s.Issue)}</p>` : ""}
+      ${s.Candidate ? `<div>源码示例候选　${esc(s.Candidate)}（待核实）</div>` : ""}
+      ${s.Table ? `<div>物理表　<b>${esc(s.Table)}</b> · ${esc(s.TableSource)}</div>` : ""}
+      ${s.Filter ? `<section class="upstreamReport">
+        <b>1　读取 Redis</b><div>${s.RedisKey ? "MGET " + esc(s.RedisKey) : "Key 未确认"}</div><small>${esc(s.RedisSource)}</small>
+        <br><b>2　缓存未命中时查询</b><div>${esc(s.Filter)}</div>
+        ${s.TTL ? `<b>3　回写缓存</b><div>批量上限 ${s.Limit} 项 · 过期参数 ${s.TTL}</div>` : ""}
+      </section>` : ""}
+      ${(s.Paths || []).map((p,i) => `<details ${i===0 ? "open" : ""}><summary>调用链 ${i+1} · ${esc(p.Steps.filter(x => /^(POST|GET|PUT|DELETE|PATCH) /.test(x)).at(-1) || "")}${p.Guard ? " · 有配置条件" : ""}</summary>
+        ${p.Guard ? `<p>${esc(p.Guard)}</p>` : ""}
+        <ol>${p.Steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></details>`).join("")}
+      ${s.Evidence?.length ? `<details><summary>源码依据</summary>${s.Evidence.map(x=>`<div>${esc(x)}</div>`).join("")}</details>` : ""}
+    </article>`).join("")}`;
+  const pick = dialog.querySelector(".file");
+  function label() {
+    pick.textContent = file ? "移除 " + file.split(/[\\/]/).pop() : "选择分表配置";
+  }
+  label();
+  pick.onclick = async () => {
+    if (file) file = "";
+    else file = await invoke("pick_config") || "";
+    label();
+  };
+  dialog.querySelector(".skuSearch").onsubmit = (e) => {
+    e.preventDefault();
+    const sku = dialog.querySelector('[aria-label="SKU"]').value;
+    live = dialog.querySelector('[type=checkbox]').checked;
+    if (live) routeFile = "";
+    traces.clear();
+    dialog.close();
+    openTrace({ ...entry, sku, skuConfig: file });
+  };
+  dialog.addEventListener("close", () => dialog.remove(), {once:true});
+  layer.append(dialog);
+  dialog.showModal();
 }
