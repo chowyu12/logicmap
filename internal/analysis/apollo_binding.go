@@ -80,7 +80,8 @@ func (s *shardRule) bindConfig(cfg *redisConfigs, src *source, fn *ast.FuncDecl,
 			if load == nil {
 				continue
 			}
-			if start := cfg.resolver.infraStartup(f, init.Name.Name); start != "" {
+			if start, file := cfg.resolver.infraStartup(f, init.Name.Name); start != "" {
+				s.startupFile = file
 				s.loading = append(s.loading, start)
 			}
 			s.loading = append(s.loading, fmt.Sprintf("启动加载 · %s → GetConfig(%q) → %s → %s → %s（%s:%d）", init.Name.Name, s.namespace, field, shortName(decode.Fun), group, f.path, f.line(load)))
@@ -160,7 +161,7 @@ func (s *shardRule) refresh(f *source, handler *ast.FuncDecl, field, rebuild str
 }
 
 // Pin the startup evidence to the same module and constructor as this model.
-func (r *resolver) infraStartup(f *source, constructor string) string {
+func (r *resolver) infraStartup(f *source, constructor string) (string, string) {
 	for _, u := range r.dirs {
 		if u.repo != f.repo || u.moduleRoot != f.moduleRoot {
 			continue
@@ -174,7 +175,7 @@ func (r *resolver) infraStartup(f *source, constructor string) string {
 				if !ok || fn.Name.Name != "main" || fn.Body == nil {
 					continue
 				}
-				var startup string
+				var startup, file string
 				for _, stmt := range fn.Body.List {
 					switch st := stmt.(type) {
 					case *ast.ExprStmt:
@@ -192,6 +193,9 @@ func (r *resolver) infraStartup(f *source, constructor string) string {
 							continue
 						}
 						_, version, _ := strings.Cut(src.requires[pkg], "@")
+						if len(c.Args) > 0 {
+							file = apolloStartupFile(src, c.Args[0])
+						}
 						startup = fmt.Sprintf("启动入口 · %s:%d → Infra Utils %s conf.MustLoad → 初始化 Apollo", src.path, src.line(c), version) + r.infraApolloSettings(src, ident(sel.X))
 					case *ast.AssignStmt:
 						if startup == "" || len(st.Rhs) != 1 {
@@ -202,14 +206,14 @@ func (r *resolver) infraStartup(f *source, constructor string) string {
 							continue
 						}
 						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && slices.Contains(r.imports(src, ident(sel.X)), f.unit) {
-							return startup + " → " + constructor
+							return startup + " → " + constructor, file
 						}
 					}
 				}
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // Restrict framework evidence to the imported package. Report environment

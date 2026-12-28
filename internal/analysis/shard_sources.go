@@ -12,6 +12,7 @@ import (
 // Cross-application search supplies evidence about keys only, never values.
 type shardScope struct{ App, Env, Cluster, Namespace, Prefix string }
 type shardResult struct {
+	published   bool
 	rows, local []shardRow
 	notes       []string
 }
@@ -168,6 +169,9 @@ func (s shardScope) lookup(p liveProfile) shardResult {
 
 func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) shardResult {
 	var result shardResult
+	if l.auto != nil {
+		return l.auto.resolve(rule, cfg.files(f))
+	}
 	p := l.profile
 	if p.ConfigService == nil && p.Shards == nil && len(l.docs) == 0 {
 		return shardResult{notes: []string{"未读取配置，仅按源码分组"}}
@@ -229,6 +233,7 @@ func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) sha
 		remote = scope.lookup(p)
 		l.cache[scope] = remote
 	}
+	result.published = remote.published
 	result.rows = remote.rows
 	result.notes = append(result.notes, remote.notes...)
 	// A client backup is evidence only for its own AppID, not a public

@@ -142,11 +142,16 @@ function databaseReport(db, reverse = true) {
    <input aria-label="分表输入" maxlength="2000" placeholder="输入分表值">
    <select data-shard-mode aria-label="分表配置来源">
    <option value="offline">仅按源码分组</option>
+   <option value="auto">自动发现 Apollo · 只读</option>
    <option value="file">本地映射文件</option>
    <option value="direct">直连 Apollo Config Service</option>
    <option value="apollo">只读 Apollo · default</option>
    <option value="combined">Apollo + 本地客户端快照</option>
    </select>
+   <label data-auto-env hidden>配置环境（可选）
+    <input aria-label="自动发现环境" maxlength="64" placeholder="留空使用源码启动配置">
+    仅在可信工作区使用。将请求下游模块配置中的地址，并使用同文件的签名设置。不会跨环境回退。
+   </label>
    <label data-direct-profile hidden>本机配置名
     <input aria-label="Config Service 配置名" maxlength="64" value="apollo">
     只读获取当前下发配置，无法证明进程已刷新或 SQL 已执行。
@@ -172,6 +177,7 @@ function databaseReport(db, reverse = true) {
 layer.addEventListener("change", (event) => {
   if (!event.target.matches("[data-shard-mode]")) return;
   const panel = event.target.closest(".shardLookup");
+  panel.querySelector("[data-auto-env]").hidden = event.target.value !== "auto";
   panel.querySelector("[data-direct-profile]").hidden = event.target.value !== "direct";
   panel.querySelector("output").textContent = "";
 });
@@ -180,7 +186,12 @@ async function resolveShard(button, entry) {
   const result = panel.querySelector("output");
   const shardValues = panel.querySelector("input").value.trim().replaceAll("，", ",");
   const mode = panel.querySelector("select").value;
-  const checkApollo = mode === "apollo" || mode === "combined" || mode === "direct";
+  const checkApollo = ["auto", "apollo", "combined", "direct"].includes(mode);
+  const env = panel.querySelector("[data-auto-env] input").value.trim();
+  if (mode === "auto" && env && !/^[a-zA-Z0-9_-]{1,64}$/.test(env)) {
+    result.textContent = "环境名仅限字母、数字、下划线和连字符。";
+    return;
+  }
   const profile = mode === "direct" ? panel.querySelector("[data-direct-profile] input").value.trim() : "default";
   if (checkApollo && !/^[a-zA-Z0-9_-]{1,64}$/.test(profile)) {
     result.textContent = "请输入本机配置名，仅限字母、数字、下划线和连字符。";
@@ -190,6 +201,9 @@ async function resolveShard(button, entry) {
     result.textContent = "请输入 1–100 个数字串，每个不超过 19 位。";
     return;
   }
+  let shardProfile = checkApollo ? profile : "";
+  if (mode === "direct") shardProfile = "direct:" + profile;
+  if (mode === "auto") shardProfile = env ? "auto:" + env : "auto";
   const controls = panel.querySelectorAll("button, select, input");
   controls.forEach(el => { el.disabled = true; });
   result.textContent = "";
@@ -199,7 +213,7 @@ async function resolveShard(button, entry) {
     result.textContent = "正在核对分表规则与查询条件…";
     const data = JSON.parse(await invoke(entry.method ? "trace_api" : "trace_calls", {
       ...entry, httpConfig: routeFile, shardValues, shardConfig,
-      shardProfile: mode === "direct" ? "direct:" + profile : checkApollo ? profile : "",
+      shardProfile,
     }));
     if (panel.querySelector("select").value !== mode) return;
     const access = [...(data.ServiceFlow?.Nodes || []).flatMap(n => n.Accesses || []),

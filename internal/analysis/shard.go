@@ -19,6 +19,8 @@ import (
 // Rules are discovered only for a reachable dynamic model call. Never run
 // workspace code, or import a different version of a helper on a cache miss.
 type shardRule struct {
+	skipMissing                            bool
+	startupFile                            string
 	loading                                []string
 	namespace, prefix, idField, tableField string
 	width, offset, bits                    int
@@ -475,6 +477,9 @@ func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 		return nil
 	}
 	s := &shardRule{}
+	if _, direct := arg.(*ast.SelectorExpr); direct {
+		s.skipMissing = skipMissingIndex(group, ix)
+	}
 	ast.Inspect(group.decl.Body, func(n ast.Node) bool {
 		if guard, ok := n.(*ast.IfStmt); ok && len(guard.Body.List) > 0 {
 			cmp, ok := guard.Cond.(*ast.BinaryExpr)
@@ -510,6 +515,7 @@ func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 }
 
 type shardLookup struct {
+	auto    *apolloDiscovery
 	docs    []configDoc
 	profile liveProfile
 	values  []string
@@ -543,7 +549,19 @@ func (o *TraceOptions) initShards() error {
 		}
 		l.docs = docs
 	}
-	if o.ShardProfile != "" {
+	if o.ShardProfile == "auto" || strings.HasPrefix(o.ShardProfile, "auto:") {
+		env := ""
+		if o.ShardProfile != "auto" {
+			env = strings.TrimPrefix(o.ShardProfile, "auto:")
+			if !profileName.MatchString(env) {
+				return fmt.Errorf("自动发现环境名无效")
+			}
+		}
+		if o.ShardConfig != "" {
+			return fmt.Errorf("自动发现不能与本地映射文件混用")
+		}
+		l.auto = &apolloDiscovery{env: env, cache: map[apolloTarget]shardResult{}}
+	} else if o.ShardProfile != "" {
 		name, direct := strings.CutPrefix(o.ShardProfile, "direct:")
 		p, err := readProfile(name)
 		if err != nil {
@@ -654,6 +672,10 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 	var tables []string
 	for _, key := range ids {
 		name := s.table(found.rows, key)
+		if name == "" && found.published && s.skipMissing && s.completeIDs(found.rows) {
+			q.Rules = append(q.Rules, fmt.Sprintf("%s=%s → 当前发布无映射，按源码跳过该组，不查分表（%s）", s.idField, key, strings.Join(groups[key], ", ")))
+			continue
+		}
 		local := s.table(found.local, key)
 		if l.profile.ConfigService != nil {
 			if name == "" {
@@ -677,6 +699,9 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 			tables = append(tables, name)
 		}
 		q.Rules = append(q.Rules, fmt.Sprintf("%s=%s → %s · %s IN (%s)", s.idField, key, name, field, strings.Join(groups[key], ", ")))
+	}
+	if len(tables) == 0 {
+		tables = []string{"当前发布无可查询的分组"}
 	}
 	q.Tables = tables
 }
@@ -840,4 +865,45 @@ func (q *DatabaseQuery) helperSelection(fn, caller *method, call *ast.CallExpr) 
 			}
 		}
 	}
+}
+
+// Only treat missing mappings as skipped when the same map lookup is
+// guarded by a continue before the group is built in the same loop.
+func skipMissingIndex(group *method, target *ast.IndexExpr) bool {
+	skip := false
+	ast.Inspect(group.decl.Body, func(n ast.Node) bool {
+		loop, ok := n.(*ast.RangeStmt)
+		if !ok || target.Pos() < loop.Body.Pos() || target.End() > loop.End() {
+			return true
+		}
+		for _, stmt := range loop.Body.List {
+			cond, ok := stmt.(*ast.IfStmt)
+			if !ok || cond.End() >= target.Pos() || len(cond.Body.List) == 0 {
+				continue
+			}
+			init, ok := cond.Init.(*ast.AssignStmt)
+			if !ok || len(init.Lhs) != 2 || len(init.Rhs) != 1 || group.src.text(init.Rhs[0]) != group.src.text(target) {
+				continue
+			}
+			test, ok := cond.Cond.(*ast.UnaryExpr)
+			end, exit := cond.Body.List[len(cond.Body.List)-1].(*ast.BranchStmt)
+			if ok && test.Op == token.NOT && ident(test.X) != "" && ident(test.X) == ident(init.Lhs[1]) && exit && end.Tok == token.CONTINUE && end.Label == nil {
+				skip = true
+			}
+		}
+		return true
+	})
+	return skip
+}
+func (s *shardRule) completeIDs(rows []shardRow) bool {
+	for _, row := range rows {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(row.Value), &fields) != nil {
+			return false
+		}
+		if _, err := strconv.ParseInt(strings.Trim(string(fields[s.idField]), "\""), 10, 64); err != nil {
+			return false
+		}
+	}
+	return true
 }

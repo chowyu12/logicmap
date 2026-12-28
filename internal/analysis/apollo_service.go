@@ -18,13 +18,15 @@ import (
 	"time"
 )
 
-// Only a private profile can choose the origin and authorize a consumer.
-// Source code supplies the lookup scope, never a URL or a credential.
+// Profiles and opt-in workspace discovery are separate trust scopes.
+// Discovery never imports credentials or command adapters from a profile.
 type apolloService struct {
-	URL        string
-	AppKeys    []string
-	Apps       map[string]apolloConsumer
-	Simulation bool
+	discovered  bool
+	localSecret string
+	URL         string
+	AppKeys     []string
+	Apps        map[string]apolloConsumer
+	Simulation  bool
 }
 type apolloConsumer struct {
 	Namespaces           []string
@@ -82,12 +84,15 @@ func (a *apolloService) lookup(s shardScope) shardResult {
 	}
 	// An empty releaseKey requests the full release, including public defaults.
 	req.URL.RawQuery = url.Values{"releaseKey": {""}, "ip": {c.IP}, "label": {c.Label}}.Encode()
+	secret := a.localSecret
 	if c.SecretEnv != "" {
-		secret := os.Getenv(c.SecretEnv)
+		secret = os.Getenv(c.SecretEnv)
 		if secret == "" {
 			note("未提供 Apollo 签名密钥，未发送请求")
 			return out
 		}
+	}
+	if secret != "" {
 		// Match agollo's default request signature.
 		stamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
 		mac := hmac.New(sha1.New, []byte(secret))
@@ -96,6 +101,9 @@ func (a *apolloService) lookup(s shardScope) shardResult {
 		req.Header.Set("Authorization", "Apollo "+s.App+":"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 	}
 	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if a.discovered {
+		client.Transport = &http.Transport{DialContext: dialApollo, DisableKeepAlives: true}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		note("只读请求失败，请核对连接、超时和证书")
@@ -132,6 +140,7 @@ func (a *apolloService) lookup(s shardScope) shardResult {
 		}
 		out.rows = append(out.rows, shardRow{key, v})
 	}
+	out.published = true
 	note(fmt.Sprintf("当前下发 · 匹配 %d 项，按客户端请求范围解析，未验证实例刷新、缓存命中或 SQL 执行", len(out.rows)))
 	if c.IP == "" || c.Label == "" {
 		note("未指定完整客户端 IP 和标签，灰度实例可能收到不同配置")

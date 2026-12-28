@@ -306,6 +306,20 @@ logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile def
 
 多个来源可用 `{"sources":[...]}` 包装。命令适配器方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
 
+#### 从工作区自动发现 Apollo
+
+在可信工作区打开 App 的「分表定位」，选择「自动发现 Apollo · 只读」，点击「解析分表」。环境和分表值都可留空。CLI 的 `api trace` 和 `trace` 共用同一套解析，不需要创建本机 profile、导入快照或连接 Kubernetes。
+
+```sh
+logicmap api trace POST /orders -db -shard-profile auto ./workspace
+logicmap api trace POST /orders -db -shard-profile auto:stage -shard-values 20143,20211 ./workspace
+```
+
+- 先沿调用链找到使用动态表的模块与版本，追踪实际读取的命名空间。对于 Infra Utils，可从 `conf.MustLoad` 的字符串参数或 `flag.String` 默认值定位启动文件，使用同一文件的 `Name`、`Apollo.Ip`、`Apollo.Cluster` 和 `Apollo.Namespace`。常规配置也支持 `app.id`、`apollo.meta`、`apollo.cluster` 等字段。没有启动路径时只接受唯一匹配的文件。
+- 环境留空时按源码默认值选择。指定 `auto:stage` 时只考虑对应环境文件，例如 `etc/app_stage.yaml`。多份候选、订阅不符、集群内部地址或无匹配项时停止，不会切换到其他环境重试。灰度参数、部署启动参数和进程内缓存可能改变实际结果。
+- 仅在明确选择自动发现后发送 GET。地址必须为 HTTP(S) 根地址。若同文件配置了 `Apollo.Secret`，使用它在本机签名。自动模式不读取其他配置的凭据，不执行外部命令，不跟随重定向，也不使用系统代理。HTTP 地址会明文传输签名请求及响应，请只在可信网络中使用，优先配置 HTTPS。
+- 未输入分表值时显示配置来源和匹配数。输入后按源码计算分组和回源条件。对源码中明确检查映射并跳过缺失项的分组循环，只有成功取得发布数据时才标记跳过。读取失败时保留未确认状态。输出不包含原始配置或签名密钥。
+
 #### 直连 Apollo Config Service
 
 在 App「分表定位」选择「直连 Apollo Config Service」，输入本机配置名（默认 `apollo`）。CLI 的 `api trace` 和 `trace` 使用同一份配置。直连模式无需导入快照，也无需 Kubernetes、工作负载发现或 `-live`。
