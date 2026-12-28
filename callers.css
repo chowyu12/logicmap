@@ -114,3 +114,9 @@
   background: #eff3ff;
   color: var(--blue);
 }
+#callers .apolloHop {
+  border-color: #149270;
+  background: #eaf8f2;
+  overflow-wrap: anywhere;
+}
+#callers .apolloHop p { color: #12644f; }

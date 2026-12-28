@@ -19,6 +19,7 @@ import (
 // Rules are discovered only for a reachable dynamic model call. Never run
 // workspace code, or import a different version of a helper on a cache miss.
 type shardRule struct {
+	selector                               *method
 	readSite                               string
 	configRead                             string
 	skipMissing                            bool
@@ -376,7 +377,7 @@ func (b *flowBuilder) shardHelper(id int, e ast.Expr) *method {
 
 func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 	m := b.methods[id]
-	var group *method
+	var group, selector *method
 	var target *ast.SelectorExpr
 	var key string
 	if field, ok := arg.(*ast.SelectorExpr); ok {
@@ -411,6 +412,7 @@ func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 			return false
 		})
 	} else if getter := b.shardHelper(id, arg); getter != nil {
+		selector = getter
 		body := getter.decl.Body.List
 		if len(body) == 0 {
 			return nil
@@ -478,8 +480,9 @@ func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 	if key == "" {
 		return nil
 	}
-	s := &shardRule{}
+	s := &shardRule{selector: selector}
 	if _, direct := arg.(*ast.SelectorExpr); direct {
+		s.selector = group
 		s.skipMissing = skipMissingIndex(group, ix)
 	}
 	ast.Inspect(group.decl.Body, func(n ast.Node) bool {

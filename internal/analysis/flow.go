@@ -144,16 +144,7 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 			}
 		}
 	}
-	for _, dep := range g.Framework {
-		if dep.Kind == "数据库" && !dep.Candidate {
-			if q := b.queries[dbSite{dep.Function, dep.pos}]; q != nil {
-				if dep.guard == "" || dep.alternate.key == dep.Instance {
-					q.Instance = dep.Instance
-				}
-				q.Evidence = append(q.Evidence, dep.Init)
-			}
-		}
-	}
+	b.bindQueryInstances()
 	b.resolveHTTP()
 	g.ServiceFlow = b.serviceProjection(incoming)
 	// Preserve the ordinary Go calls between an HTTP handler and each RPC.
@@ -959,4 +950,17 @@ func shortNameFromCall(e ast.Expr) string {
 		return shortName(c.Fun)
 	}
 	return ""
+}
+
+func (b *flowBuilder) bindQueryInstances() {
+	for _, dep := range b.graph.Framework {
+		if dep.Kind == "数据库" && !dep.Candidate {
+			if q := b.queries[dbSite{dep.Function, dep.pos}]; q != nil {
+				if dep.guard == "" || dep.alternate.key == dep.Instance {
+					q.Instance = dep.Instance
+				}
+				q.Evidence = append(q.Evidence, dep.Init)
+			}
+		}
+	}
 }

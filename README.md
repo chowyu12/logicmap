@@ -144,6 +144,22 @@ logicmap api callers -redis-prefix 'orders:' -config-env test -config https://co
 
 可以将多模块快照保存在系统用户配置目录下的 `com.chowyu12.logicmap/redis/test.json`（macOS 用户配置目录为 `~/Library/Application Support`）。仅在指定对应环境且没有手动提供来源时加载，条目必须声明模块和环境。快照代表导出时的值，配置变更后需重新导出。脱敏值、冲突值和未替换的占位符不会当作真实 Key。
 
+### 按 Apollo 配置项反查 HTTP API
+
+在「反查 API」选择「Apollo 配置项」，输入完整键名或以 `*` 结尾的前缀。也可以从业务流程图的分表节点点「按配置项反查 API」，自动带入命名空间和键前缀。清空命名空间可同时查询其他命名空间中的同名键。
+
+```sh
+logicmap api callers -apollo 'routing.*' ./gateway ./backend
+logicmap api callers -apollo 'routing.*' -namespace orders -config-env stage -json ./workspace
+logicmap api callers -apollo routing.east ./workspace
+```
+
+- 仅读取本地源码、模块配置和 Go 缓存。无需连接 Apollo。环境参数用于核对配置文件来源，不会排除源码中尚未找到对应文件的依赖。
+- 回溯 HTTP 入口、Go 调用和 gRPC 注册，展示配置读取位置、键匹配规则、转换函数和使用位置。初始化读取与请求时使用分开标注。支持静态键、命名空间映射、前缀遍历和可追踪的分表映射。
+- 表名经配置选出并传入模型时，继续展示已识别的查询、筛选、写入字段和 SQL 位置。只关联有数据流依据的表操作。即使没有关联到 SQL，也保留已识别的配置读取。
+- `MatchedAPIs` 按注册入口计数，`DistinctRoutes` 按方法和路径去重，`Matches` 按命中位置返回静态路径。每个命中点优先保留可确认的短路径，多个仓库或不同数据库操作可以产生多条记录。JSON 中 `Apollo.Before` 是路径里使用配置的节点下标（从 0 开始）。
+- 精确键命中前缀读取时标为候选。配置订阅或前缀规则不能证明某个具体键已发布。反射、动态键、未解析调用与缺失依赖可能造成遗漏。不能从静态路径断定请求实际执行了 SQL。
+
 ### 按数据库表或字段反查
 
 在桌面工作区打开「反查 API」→「数据库表 / 字段」，输入表名，按需填写字段名、选择读取或写入。也可以在业务流程图的数据库节点点击「按表反查 API」。展开结果可核对仓库、HTTP 入口、gRPC 服务注册、实现函数、模型、数据库客户端和 SQL 调用行。没有跨服务调用的路径直接显示 Go 调用。

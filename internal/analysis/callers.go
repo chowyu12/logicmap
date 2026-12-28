@@ -7,6 +7,8 @@ import (
 )
 
 type CallerReport struct {
+	DistinctRoutes                           int             `json:",omitempty"`
+	Apollo                                   *ApolloTarget   `json:",omitempty"`
 	RedisIssues                              []RedisAccess   `json:",omitempty"`
 	Redis                                    *RedisTarget    `json:",omitempty"`
 	UnknownKeys                              int             `json:",omitempty"`
@@ -21,7 +23,8 @@ type CallerReport struct {
 	Matches                                  []CallerPath
 }
 type CallerPath struct {
-	Redis        *RedisAccess `json:",omitempty"`
+	Apollo       *ApolloAccess `json:",omitempty"`
+	Redis        *RedisAccess  `json:",omitempty"`
 	apiIndex     int
 	Access       *DatabaseAccess `json:",omitempty"`
 	Method, Path string
@@ -39,11 +42,11 @@ type arc struct {
 // Callers walks the union of all HTTP-reachable functions once. A service
 // method matches the dispatch edge, never a plain Go call to the same server.
 func Callers(paths []string, rpc string, o TraceOptions) (CallerReport, error) {
-	return callers(paths, rpc, o, nil, nil)
+	return callers(paths, rpc, o, nil, nil, nil)
 }
-func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, redis *RedisTarget) (CallerReport, error) {
-	out := CallerReport{Matches: []CallerPath{}, Database: db, Redis: redis}
-	if db == nil && redis == nil {
+func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, redis *RedisTarget, apollo *ApolloTarget) (CallerReport, error) {
+	out := CallerReport{Matches: []CallerPath{}, Database: db, Redis: redis, Apollo: apollo}
+	if db == nil && redis == nil && apollo == nil {
 		if (rpc == "") == (o.Func == "") || o.Line < 0 || o.Root < -1 || rpc != "" && (o.File != "" || o.Line != 0 || o.Root >= 0) {
 			return out, fmt.Errorf("请指定 -rpc 服务名.方法名 或 -func 函数名，位置参数仅适用于函数")
 		}
@@ -56,7 +59,7 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, red
 	out.Roots, out.Repositories, out.Warnings = ws.Roots, ws.Repositories, ws.Warnings
 	out.TotalAPIs = len(ws.APIs)
 	var target *method
-	if rpc == "" && db == nil && redis == nil {
+	if rpc == "" && db == nil && redis == nil && apollo == nil {
 		matches := r.matches(o)
 		if len(matches) == 0 {
 			return out, fmt.Errorf("未找到函数 %s", o.Func)
@@ -105,7 +108,13 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, red
 		}, func(int, string, string) { out.Gaps++ })
 	}
 	out.Visited = len(queue)
-	if redis != nil {
+	if apollo != nil {
+		roots, err := Roots(paths)
+		if err != nil {
+			return out, err
+		}
+		out.apolloPaths(ws, roots, entries, incoming, queue, r)
+	} else if redis != nil {
 		redis.configs.repos = ws.Repositories
 		redis.configs.resolver = r
 		out.redisPaths(ws.APIs, entries, incoming, queue, r)

@@ -15,6 +15,7 @@ const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
 logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
+logicmap api callers -apollo 配置项或前缀* [-namespace 命名空间] [-config-env 环境] [-json] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
@@ -179,6 +180,9 @@ func callers(args []string, w io.Writer) error {
 	flags.StringVar(&o.File, "file", "", "相对根目录的文件路径")
 	flags.IntVar(&o.Line, "line", 0, "函数声明行")
 	flags.IntVar(&o.Root, "root", -1, "根目录编号")
+	var apollo analysis.ApolloTarget
+	flags.StringVar(&apollo.Key, "apollo", "", "本地 Apollo 配置项或以 * 结尾的前缀")
+	flags.StringVar(&apollo.Namespace, "namespace", "", "限定 Apollo 命名空间")
 	var redis analysis.RedisTarget
 	flags.StringVar(&redis.ConfigKey, "redis-config", "", "按配置项名反查 Redis 调用")
 	flags.StringVar(&redis.Source, "config", "", "配置文件或 HTTPS 快照地址")
@@ -205,10 +209,15 @@ func callers(args []string, w io.Writer) error {
 			nr++
 		}
 	})
-	if nr == 0 && (redis.Source != "" || redis.Env != "") {
-		return fmt.Errorf("配置选项仅适用于 Redis 反查")
-	}
-	if nr > 0 {
+	if apollo.Key != "" || apollo.Namespace != "" {
+		if nr != 0 || redis.Source != "" || db.Table != "" || db.Column != "" || db.Access != "" || *rpc != "" || o.Func != "" || o.File != "" || o.Line != 0 || o.Root != -1 {
+			return fmt.Errorf("Apollo 反查只能指定一种目标，仅读取本地配置")
+		}
+		apollo.Env = redis.Env
+		g, err = analysis.ApolloCallers(flags.Args(), apollo)
+	} else if nr == 0 && (redis.Source != "" || redis.Env != "") {
+		return fmt.Errorf("配置选项仅适用于 Redis 或 Apollo 反查")
+	} else if nr > 0 {
 		if nr > 1 || db.Table != "" || db.Column != "" || *rpc != "" || o.Func != "" || o.File != "" || o.Line != 0 || o.Root != -1 {
 			return fmt.Errorf("Redis 反查只能指定一种查询目标")
 		}
@@ -229,6 +238,9 @@ func callers(args []string, w io.Writer) error {
 		return json.NewEncoder(w).Encode(g)
 	}
 	target := g.RPC
+	if g.Apollo != nil {
+		target = "Apollo " + g.Apollo.Key
+	}
 	if g.Redis != nil {
 		target = "Redis Key " + redis.Key
 		if redis.ConfigKey != "" {
@@ -248,6 +260,9 @@ func callers(args []string, w io.Writer) error {
 		target = fmt.Sprintf("%s [%d] %s:%d", n.Name, n.Root, n.Path, n.Line)
 	}
 	fmt.Fprintf(w, "%s · 命中 %d / %d 个 HTTP API · %d 个入口未解析 · %d 处调用未解析\n", target, g.MatchedAPIs, g.TotalAPIs, g.MissingEntries, g.Gaps)
+	if g.Apollo != nil {
+		fmt.Fprintf(w, "按 HTTP 方法和路径去重 %d 条路由 · %d 条依赖路径 · 同一路由在不同仓库分别保留。前缀匹配不能确认具体配置值。\n", g.DistinctRoutes, len(g.Matches))
+	}
 	if g.UnknownKeys > 0 {
 		fmt.Fprintf(w, "%d 处 Redis 键无法静态确定，仅按配置项可查看关联路径\n", g.UnknownKeys)
 		for _, issue := range g.RedisIssues {
@@ -276,8 +291,14 @@ func callers(args []string, w io.Writer) error {
 				fmt.Fprintln(w, "  字段归属为候选")
 			}
 		}
+		if p.Apollo != nil && p.Candidate {
+			fmt.Fprintln(w, "  候选路径，请核对")
+		}
 		for i, n := range p.Nodes {
 			fmt.Fprintf(w, "  %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
+			if a := p.Apollo; a != nil && a.Before == i {
+				fmt.Fprintf(w, "    配置依赖 · %s / %s · %s\n    %s\n    使用位置 · [%d] %s:%d\n", a.Namespace, a.Key, a.Source, a.Read, a.Site.Root, a.Site.Path, a.Site.Line)
+			}
 			if i < len(p.Edges) {
 				e := p.Edges[i]
 				label := e.Kind
@@ -291,6 +312,23 @@ func callers(args []string, w io.Writer) error {
 					label += " (服务实现未解析)"
 				}
 				fmt.Fprintf(w, "    ↓ L%d %s\n", e.Line, label)
+			}
+		}
+		if a := p.Apollo; a != nil {
+			if q := a.Query; q != nil {
+				op := q.Operation
+				if op == "" {
+					op = "SELECT"
+				}
+				fmt.Fprintf(w, "  数据库 · %s · %s · %s\n", op, q.Instance, strings.Join(q.Tables, "、"))
+				for _, line := range q.FlowLines {
+					fmt.Fprintln(w, "   ", line)
+				}
+				for _, ev := range q.Evidence {
+					if ev.Name == "执行查询" || ev.Name == "执行 SQL" {
+						fmt.Fprintf(w, "    SQL 位置 · [%d] %s:%d\n", ev.Root, ev.Path, ev.Line)
+					}
+				}
 			}
 		}
 		if a := p.Redis; a != nil {

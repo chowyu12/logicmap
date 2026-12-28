@@ -138,6 +138,7 @@ function databaseReport(db, reverse = true) {
    ${db.Instance ? `<p>数据库实例　${esc(db.Instance)}</p>` : ""}
    ${db.Shard ? `<section class="shardLookup" data-source="${esc(db.ShardSource)}" data-path="${esc(JSON.stringify(db.Path))}">
    <b>分表定位</b>
+   ${db.ShardSource ? `<button data-apollo-reverse>按配置项反查 API · ${esc(db.ShardSource)}</button>` : ""}
    <p>输入进入查询分支的数字串，多个值用逗号分隔。选择 Apollo 时可留空，仅核对配置来源。</p>
    <input aria-label="分表输入" maxlength="2000" placeholder="输入分表值">
    <select data-shard-mode aria-label="分表配置来源">
@@ -678,6 +679,10 @@ function render(g, entry, restore) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("apolloReverse" in d) {
+      const [namespace, apollo] = b.closest(".shardLookup").dataset.source.split(" / ");
+      return openCallers({ apollo, namespace, env: restore?.env });
+    }
     if ("shard" in d) return resolveShard(b, entry, (data, env) => {
       render(data, entry, {
         env, id: selectedStep, stage: !!flow.StageCount, open: flow.Open,

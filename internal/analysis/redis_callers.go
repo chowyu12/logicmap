@@ -40,7 +40,7 @@ func RedisCallers(paths []string, t RedisTarget) (CallerReport, error) {
 		return CallerReport{}, err
 	}
 	t.configs = configs
-	return callers(paths, "", TraceOptions{Root: -1, Repo: -1}, nil, &t)
+	return callers(paths, "", TraceOptions{Root: -1, Repo: -1}, nil, &t, nil)
 }
 
 var redisOps = func() map[string]string {

@@ -127,3 +127,11 @@ func TestQueryFactsInFlowExports(t *testing.T) {
 		}
 	}
 }
+
+func TestApolloCLI(t *testing.T) {
+	for _, args := range [][]string{{"-apollo", "bad*key"}, {"-apollo", "orders.*", "-rpc", "Test.Lookup"}, {"-apollo", "orders.*", "-config", "https://example.org/config"}, {"-apollo", "orders.*", "-access", "read"}} {
+		if err := run(append([]string{"api", "callers"}, args...), &bytes.Buffer{}); err == nil {
+			t.Fatal(args)
+		}
+	}
+}

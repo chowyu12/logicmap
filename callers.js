@@ -10,14 +10,23 @@ function render(report, body, onConfig) {
   const { Roots, Repositories, Matches, Function: fn } = report;
   const target = report.Database;
   const redis = report.Redis;
+  const apollo = report.Apollo;
+  const operation = (a) => a.Query ? (a.Query.Operation || "SELECT") : "配置读取";
+  const configHop = (a) => `<div class="hop apolloHop"><b>配置依赖 · ${esc(a.Namespace)} / ${esc(a.Key)}</b>
+    <p>${esc(a.Read)}</p><small>${esc(a.Source)} · 使用于 ${where(a.Site)}</small></div>`;
+  const queryHop = (db) => `<div class="hop"><b>${esc(db.Operation || "SELECT")} · ${esc(db.Instance || "数据库")} · ${esc(db.Tables.join("、"))}</b>
+    ${db.FlowLines.map(line => `<p>${esc(line)}</p>`).join("")}
+    ${db.Evidence.filter(n => n.Name === "执行查询" || n.Name === "执行 SQL").map(n => `<small>${esc(n.Name)} · ${where(n)}</small>`).join("")}</div>`;
   const where = (n) => esc(Roots[n.Root] + "/" + n.Path + ":" + n.Line);
   const steps = (p) =>
     p.Nodes.map((n, i) => {
       const e = p.Edges[i];
-      return `<div class="hop"><b>${esc(n.Name)}</b><small>${where(n)}</small>
+      const dep = p.Apollo && i === p.Apollo.Before ? configHop(p.Apollo) : "";
+      return `<div class="hop"><b>${esc(n.Name)}</b><small>${where(n)}</small>${dep}
  ${e ? `<p>↓ L${e.Line} · ${e.RPC ? "gRPC · " + esc(e.RPC) : e.Kind === "interface" ? "接口实现" : "Go 调用"} ${e.Candidate ? "<em>候选</em>" : ""}${e.To < 0 ? " · 服务实现未解析" : ""}</p>${e.Registration ? "<small>服务注册 · " + where(e.Registration) + "</small>" : ""}` : ""}</div>`;
     }).join("");
-  body.innerHTML = `<h3>${redis ? (redis.ConfigKey ? "Redis 配置项 · " : redis.Prefix ? "Redis 前缀 · " : "Redis Key · ") + esc(redis.ConfigKey || redis.Key || redis.Prefix) : target ? esc([target.Table, target.Column].filter(Boolean).join(".")) : fn ? esc(fn.Name) : esc(report.RPC)} · ${report.MatchedAPIs} 个 HTTP API</h3>
+  body.innerHTML = `<h3>${apollo ? "Apollo · " + esc(apollo.Key) : redis ? (redis.ConfigKey ? "Redis 配置项 · " : redis.Prefix ? "Redis 前缀 · " : "Redis Key · ") + esc(redis.ConfigKey || redis.Key || redis.Prefix) : target ? esc([target.Table, target.Column].filter(Boolean).join(".")) : fn ? esc(fn.Name) : esc(report.RPC)} · ${report.MatchedAPIs} 个 HTTP API</h3>
+ ${apollo ? `<p>按方法和路径去重 ${report.DistinctRoutes || 0} 条路由 · ${Matches.length} 条路径。同一路由在不同仓库分别保留。配置依赖标注读取与使用关系，初始化读取可能早于请求。前缀不能证明具体键已配置。</p>` : ""}
  ${fn ? "<small>" + where(fn) + "</small>" : ""}
  <p>全工作区 · ${report.TotalAPIs} 个 API · ${report.Visited} 个可达函数 · ${report.MissingEntries} 个入口和 ${report.Gaps} 处调用未解析</p>
  ${redis ? "<p>过期策略来自调用参数，非实时剩余 TTL。" + (report.UnknownKeys ? report.UnknownKeys + " 处 Redis 键无法确定，可按配置项查看关联路径。" : "") + "</p>" : ""}
@@ -62,7 +71,7 @@ function render(report, body, onConfig) {
       : "";
     const repo = Repositories[p.Repo];
     const item = document.createElement("details");
-    item.innerHTML = `<summary>${r ? "<b>" + action + "</b>　" : ""}${a ? `<b>${a.Read ? (a.Write ? "读写" : "读") : "写"} · ${esc(a.Operation)}</b> ${esc(a.Roles.join("、"))}　` : ""}<b>${esc(p.Method)}</b> ${esc(p.Path)} ${p.Candidate ? "<em>候选</em>" : ""}${r ? "<small>" + detail + "</small>" : ""}<small>${esc(Roots[repo.Root] + (repo.Path === "." ? "" : "/" + repo.Path))} · ${p.Edges.length} 次调用</small></summary>`;
+    item.innerHTML = `<summary>${p.Apollo ? `<b>${esc(operation(p.Apollo))} · ${esc(p.Apollo.Namespace)}</b>　` : ""}${r ? "<b>" + action + "</b>　" : ""}${a ? `<b>${a.Read ? (a.Write ? "读写" : "读") : "写"} · ${esc(a.Operation)}</b> ${esc(a.Roles.join("、"))}　` : ""}<b>${esc(p.Method)}</b> ${esc(p.Path)} ${p.Candidate ? "<em>候选</em>" : ""}${r ? "<small>" + detail + "</small>" : ""}<small>${esc(Roots[repo.Root] + (repo.Path === "." ? "" : "/" + repo.Path))} · ${p.Edges.length} 次调用</small></summary>`;
     item.ontoggle = () => {
       if (!item.open) return;
       item.ontoggle = null;
@@ -72,6 +81,7 @@ function render(report, body, onConfig) {
           ? "<small>路由注册 · " + where(p.Registration) + "</small>"
           : "") +
           steps(p) +
+          (p.Apollo?.Query ? queryHop(p.Apollo.Query) : "") +
           (r
             ? `<div class="hop"><b>Redis · ${action}</b><p>${detail}</p>${r.Evidence ? "<p>" + esc(r.Evidence) + "</p>" : ""}<small>调用位置 · ${where(r.Site)}</small>${(r.Clients || []).map((n) => "<small>客户端实现参考 · " + esc(n.Name) + " · " + where(n) + "</small>").join("")}</div>`
             : "") +
@@ -88,9 +98,10 @@ export function openCallers(initial = {}) {
   const panel = document.createElement("dialog");
   panel.id = "callers";
   panel.innerHTML = `<div><h2>反查 HTTP API</h2><button type="button">关闭</button></div>
- <form><select aria-label="查询类型"><option value="rpc">gRPC 方法</option><option value="name">Go 函数</option><option value="table">数据库表 / 字段</option><option value="redisKey">Redis Key</option><option value="redisPrefix">Redis 前缀</option><option value="redisConfig">Redis 配置项</option></select>
+ <form><select aria-label="查询类型"><option value="rpc">gRPC 方法</option><option value="name">Go 函数</option><option value="table">数据库表 / 字段</option><option value="apollo">Apollo 配置项</option><option value="redisKey">Redis Key</option><option value="redisPrefix">Redis 前缀</option><option value="redisConfig">Redis 配置项</option></select>
  <input required aria-label="查询目标"><input hidden placeholder="字段名（可选）" aria-label="字段名"><select hidden aria-label="读写类型"><option value="">全部读写</option><option value="read">读取</option><option value="write">写入</option></select><button class="primary">反查</button>
- <fieldset hidden class="cfg"><input aria-label="配置环境" placeholder="环境（可选，如 test）"><input aria-label="配置来源" placeholder="工作区自动发现，或输入 HTTPS 快照地址"><button type="button">选择配置文件</button></fieldset></form>
+ <fieldset hidden class="cfg apolloFields"><input aria-label="Apollo 命名空间" placeholder="命名空间（可选）"><input aria-label="本地配置环境" placeholder="本地环境（可选）"></fieldset>
+ <fieldset hidden class="cfg redisFields"><input aria-label="配置环境" placeholder="环境（可选，如 test）"><input aria-label="配置来源" placeholder="工作区自动发现，或输入 HTTPS 快照地址"><button type="button">选择配置文件</button></fieldset></form>
  <div class="results">输入完整方法名或唯一的服务名和方法名。也可以从调用链或函数图直接反查。</div>`;
   document.body.append(panel);
   const input = panel.querySelector("input"),
@@ -99,7 +110,9 @@ export function openCallers(initial = {}) {
     submit = panel.querySelector("form button");
   const column = panel.querySelector("input[hidden]"),
     access = panel.querySelector("select[hidden]");
-  const config = panel.querySelector(".cfg"),
+  const apolloFields = panel.querySelector(".apolloFields");
+  const [namespace, localEnv] = apolloFields.querySelectorAll("input");
+  const config = panel.querySelector(".redisFields"),
     [env, source] = config.querySelectorAll("input");
   config.querySelector("button").onclick = async () => {
     try {
@@ -123,6 +136,14 @@ export function openCallers(initial = {}) {
     access.hidden = !db && !select.value.startsWith("redis");
     config.hidden = !select.value.startsWith("redis");
     config.disabled = config.hidden;
+    apolloFields.hidden = select.value !== "apollo";
+    if (!apolloFields.hidden) {
+      body.textContent = "输入配置项或以 * 结尾的前缀，查看 HTTP 入口、gRPC、读取依据和关联数据库操作。仅分析本地文件。";
+      input.placeholder = "例如 routing.*";
+      input.value = "";
+      input.focus();
+      return;
+    }
     if (select.value.startsWith("redis")) {
       const prefix = select.value === "redisPrefix";
       const byConfig = select.value === "redisConfig";
@@ -149,7 +170,7 @@ export function openCallers(initial = {}) {
     input.value = "";
     input.focus();
   };
-  select.value = initial.redisKey
+  select.value = initial.apollo ? "apollo" : initial.redisKey
     ? "redisKey"
     : initial.redisPrefix
       ? "redisPrefix"
@@ -159,7 +180,10 @@ export function openCallers(initial = {}) {
           ? "name"
           : "rpc";
   select.onchange();
+  namespace.value = initial.namespace || "";
+  localEnv.value = initial.env || "";
   input.value =
+    initial.apollo ||
     initial.redisKey ||
     initial.redisPrefix ||
     initial.table ||
@@ -175,6 +199,7 @@ export function openCallers(initial = {}) {
       select.value === "name" && value === initial.name
         ? initial
         : { [select.value]: value };
+    apolloFields.disabled = true;
     config.disabled = true;
     column.disabled =
       access.disabled =
@@ -186,7 +211,9 @@ export function openCallers(initial = {}) {
     try {
       render(
         JSON.parse(
-          await (redis
+          await (select.value === "apollo"
+            ? invoke("apollo_callers", { key: value, namespace: namespace.value.trim(), env: localEnv.value.trim() })
+            : redis
             ? invoke("redis_callers", {
                 key: value,
                 mode: select.value,
@@ -215,6 +242,7 @@ export function openCallers(initial = {}) {
     } catch (err) {
       body.textContent = String(err);
     } finally {
+      apolloFields.disabled = false;
       config.disabled = config.hidden;
       column.disabled =
         access.disabled =

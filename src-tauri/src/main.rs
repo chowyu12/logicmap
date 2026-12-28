@@ -259,6 +259,32 @@ async fn redis_callers(
     )
 }
 #[tauri::command]
+async fn apollo_callers(
+    state: tauri::State<'_, Roots>,
+    key: String,
+    namespace: String,
+    env: String,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    if roots.is_empty() {
+        return Err("请重新打开工作区".into());
+    }
+    run(
+        &[
+            "api",
+            "callers",
+            "-json",
+            "-apollo",
+            &key,
+            "-namespace",
+            &namespace,
+            "-config-env",
+            &env,
+        ],
+        &roots,
+    )
+}
+#[tauri::command]
 async fn database_callers(
     state: tauri::State<'_, Roots>,
     table: String,
@@ -333,6 +359,7 @@ fn main() {
             trace_api,
             pick_config,
             redis_callers,
+            apollo_callers,
             database_callers,
             api_callers
         ])
