@@ -138,14 +138,6 @@ func fetchVersion(ctx context.Context, key string) (string, error) {
 }
 
 func Trace(paths []string, o TraceOptions) (CallGraph, error) {
-	if o.SKU != "" || o.SKUHit != "" {
-		if _, _, err := skuInputs(o); err != nil {
-			return CallGraph{}, err
-		}
-		o.Logic = true
-	} else if o.SKUConfig != "" {
-		return CallGraph{}, errors.New("使用分表配置时需要提供 SKU")
-	}
 	if o.LiveProfile != "" {
 		if o.HTTPConfig != "" {
 			return CallGraph{}, errors.New("实时追踪和离线快照不能同时启用")
@@ -157,17 +149,10 @@ func Trace(paths []string, o TraceOptions) (CallGraph, error) {
 		o.live = run
 		o.Logic = true
 	}
-	var g CallGraph
-	var err error
 	if !o.FetchDeps {
-		g, err = traceLocal(paths, o)
-	} else {
-		g, err = traceWithDownloads(paths, o, downloadModule)
+		return traceLocal(paths, o)
 	}
-	if err == nil && o.SKU != "" {
-		err = g.resolveSKU(o)
-	}
-	return g, err
+	return traceWithDownloads(paths, o, downloadModule)
 }
 
 func traceWithDownloads(paths []string, o TraceOptions, download func(context.Context, string) error) (CallGraph, error) {

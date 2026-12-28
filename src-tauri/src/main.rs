@@ -119,7 +119,6 @@ async fn analyze_file(
 async fn trace_calls(
     fetch_deps: Option<bool>,
     http_config: Option<String>,
-    live: Option<bool>,
     state: tauri::State<'_, Roots>,
     index: usize,
     path: String,
@@ -135,9 +134,7 @@ async fn trace_calls(
             "-json",
             "-cache-source",
             "-depth",
-            if live.unwrap_or(false) { "32" } else { "16" },
-            "-live",
-            if live.unwrap_or(false) { "default" } else { "" },
+            "16",
             "-http-config",
             http_config.as_deref().unwrap_or(""),
             if fetch_deps.unwrap_or(false) {
@@ -160,12 +157,8 @@ async fn trace_calls(
 }
 #[tauri::command]
 async fn trace_api(
-    sku: Option<String>,
-    sku_hit: Option<String>,
-    sku_config: Option<String>,
     fetch_deps: Option<bool>,
     http_config: Option<String>,
-    live: Option<bool>,
     state: tauri::State<'_, Roots>,
     method: String,
     url: String,
@@ -180,18 +173,10 @@ async fn trace_api(
         &[
             "api",
             "trace",
-            "-sku",
-            sku.as_deref().unwrap_or(""),
-            "-sku-hit",
-            sku_hit.as_deref().unwrap_or(""),
-            "-sku-config",
-            sku_config.as_deref().unwrap_or(""),
             "-json",
             "-cache-source",
             "-depth",
-            if live.unwrap_or(false) { "32" } else { "16" },
-            "-live",
-            if live.unwrap_or(false) { "default" } else { "" },
+            "16",
             "-http-config",
             http_config.as_deref().unwrap_or(""),
             if fetch_deps.unwrap_or(false) {

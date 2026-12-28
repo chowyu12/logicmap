@@ -13,9 +13,7 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
-	SKUStatus                 string `json:",omitempty"`
-	shardField                string
-	sku                       *skuRule
+	Instance                  string   `json:",omitempty"`
 	Engine                    string   `json:",omitempty"`
 	Operation                 string   `json:",omitempty"`
 	Writes                    []string `json:",omitempty"`
@@ -42,6 +40,9 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 		}
 	}
 	add("调用路径", q.Path)
+	if q.Instance != "" {
+		add("数据库实例", []string{q.Instance})
+	}
 	if q.Operation != "" {
 		add(q.Operation+"表", q.Tables)
 		add("写入列", q.Writes)
@@ -68,9 +69,6 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 	return out
 }
 func (q *DatabaseQuery) summary() string {
-	if q.SKUStatus != "" {
-		return q.SKUStatus
-	}
 	action := "查询"
 	if q.Operation != "" {
 		action = q.Operation
@@ -80,6 +78,9 @@ func (q *DatabaseQuery) summary() string {
 	}
 	if q.Engine != "" {
 		action += " " + q.Engine
+	}
+	if q.Instance != "" {
+		action += " " + q.Instance + " ·"
 	}
 	s := action + " " + strings.Join(q.Tables, "、")
 	if q.Order != "" {
@@ -984,7 +985,6 @@ func (b *flowBuilder) bindModelTable(q *DatabaseQuery, id int, call *ast.CallExp
 			if table == "" {
 				table = "动态表"
 				if field, ok := arg.(*ast.SelectorExpr); ok && arg.Pos() >= ctor.Pos() && arg.End() <= ctor.End() {
-					q.shardField = field.Sel.Name
 					table += "（按 " + caller.src.text(field) + " 选择）"
 				}
 			}

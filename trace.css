@@ -336,46 +336,11 @@ body:has(#trace:not(:empty)) #project {
   padding: 7px 10px;
   white-space: nowrap;
 }
-#trace .mappingDialog {
-  width: min(760px, 88vw);
-  max-height: 80vh;
-  padding: 0 24px 20px;
-  border: 1px solid #dae2ef;
-  border-radius: 16px;
-  color: #223452;
-  font-size: 14px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-}
-.mappingDialog::backdrop { background: #192a4759; }
-.mappingDialog form {
-  position: sticky;
-  top: 0;
-  background: white;
-  padding: 16px 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.mappingDialog article { padding: 12px 0; border-top: 1px solid #e1e8f3; }
-.mappingDialog article span { color: #365ced; margin-left: 12px; font-size: 12px; }
-.mappingDialog small, .mappingDialog p { color: #627799; }
-.mappingDialog article p { color: #a95509; }
 .upstreamReport { margin-top: 8px; padding: 10px 12px; background: #f3f7ff; border-radius: 9px; overflow-wrap: anywhere; }
 .upstreamReport .guard { display:block; color: #92400e; margin-bottom: 6px; }
 .upstreamReport details { margin-top: 6px; padding: 5px 9px; border-radius: 6px; background: white; font-size: 13px; }
 .upstreamReport summary { cursor: pointer; color: #2354c5; }
-#trace .skuDialog .skuSearch { position: static; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.skuSearch label { white-space: nowrap; }
-.skuDialog summary { color: #2354c5; cursor: pointer; padding-top: 9px; }
-.skuDialog ol { border-left: 2px solid #d5e0ff; margin-left: 6px; }
-.skuDialog .upstreamReport b { display: inline-block; margin-top: 6px; }
-.skuDialog .upstreamReport div { font-family: monospace; }
-.skuBatch { flex: 1 1 280px; font-weight: 600; }
-.skuBatch textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 5px; padding: 9px; border: 1px solid #c3d3ec; border-radius: 7px; resize: vertical; font: 13px/1.6 monospace; }
-.skuSearch output:not(:empty) { color: #a95509; }
-.skuSearch output { flex-basis: 100%; }
-.skuKeys { max-height: 150px; overflow: auto; padding: 5px 0; }
-.skuHit, .skuMiss { border-left: 3px solid; padding: 4px 9px; margin: 4px 0; }
-.skuHit { color: #067554; background: #ecfaf5; }
-.skuMiss { color: #924505; background: #fff6e9; }
+.infraReport { margin: 12px 0; padding: 8px 10px; border-radius: 8px; background: #eff5ff; overflow-wrap: anywhere; }
+.infraReport summary { color: #2753c1; cursor: pointer; font-weight: 600; }
+.infraReport div { border-top: 1px solid #d9e4f7; margin-top: 8px; padding-top: 8px; }
+.infraReport code, .infraReport small { display: block; margin-top: 4px; }

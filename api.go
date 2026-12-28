@@ -14,7 +14,7 @@ import (
 const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-sku SKU列表] [-sku-hit 命中列表] [-sku-config 文件] [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
@@ -39,14 +39,11 @@ func apiCommand(args []string, w io.Writer) error {
 	jsonMode := flags.Bool("json", false, "输出 JSON")
 	var rpc string
 	var format flowFormat
-	var httpConfig, live, sku, skuHit, skuConfig string
+	var httpConfig, live string
 	var fetch, cacheSource, logic, flow bool
 	depth := 16
 	if op == "trace" {
 		format.bind(flags)
-		flags.StringVar(&sku, "sku", "", "按 SKU 列表解析动态分表，逗号分隔")
-		flags.StringVar(&skuHit, "sku-hit", "", "假设命中的 SKU，其他视为未命中")
-		flags.StringVar(&skuConfig, "sku-config", "", "供应商分表配置文件")
 		flags.StringVar(&live, "live", "", "实时追踪配置名称")
 		flags.StringVar(&httpConfig, "http-config", "", "HTTP 路由与部署快照文件")
 		flags.BoolVar(&fetch, "fetch-deps", false, "按需下载当前调用链缺少的 go.mod 版本并重新分析")
@@ -94,7 +91,7 @@ func apiCommand(args []string, w io.Writer) error {
 		if *jsonMode && rpc != "" {
 			return fmt.Errorf("-rpc 和 -json 请分别使用")
 		}
-		g, err := analysis.Trace(paths, analysis.TraceOptions{SKU: sku, SKUHit: skuHit, SKUConfig: skuConfig, LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
+		g, err := analysis.Trace(paths, analysis.TraceOptions{LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
 		}

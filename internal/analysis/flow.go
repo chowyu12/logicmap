@@ -21,6 +21,7 @@ type BusinessFlow struct {
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
 type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
+	Registry                    string          `json:",omitempty"`
 	Deployment                  string          `json:",omitempty"`
 	HTTP                        *HTTPResolution `json:",omitempty"`
 	Accesses                    []FlowNode      `json:",omitempty"`
@@ -132,10 +133,15 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 		b.keys.ids[m] = i
 	}
 	b.discoverQueries(mark)
-	if r.config.SKU != "" {
-		b.skuRules()
-	}
 	b.discoverResources(mark)
+	for _, dep := range g.Framework {
+		if dep.Kind == "数据库" && !dep.Candidate {
+			if q := b.queries[dbSite{dep.Function, dep.pos}]; q != nil {
+				q.Instance = dep.Instance
+				q.Evidence = append(q.Evidence, dep.Init)
+			}
+		}
+	}
 	b.resolveHTTP()
 	g.ServiceFlow = b.serviceProjection(incoming)
 	// Preserve the ordinary Go calls between an HTTP handler and each RPC.
@@ -723,8 +729,12 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		r := *resource
 		if r.System == "Redis" {
 			scope := redisScope{m: b.methods[0], r: b.resolver, state: &keyEval{index: b.keys}}
-			for i, args := range b.arguments {
-				scope = scope.child(b.methods[b.stack[i+1]], args)
+			if len(b.arguments)+1 != len(b.stack) {
+				scope.m = b.methods[b.id]
+			} else {
+				for i, args := range b.arguments {
+					scope = scope.child(b.methods[b.stack[i+1]], args)
+				}
 			}
 			r.resolveKey(scope, c)
 		}

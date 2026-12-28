@@ -262,6 +262,21 @@ flowchart LR
 go test -count=1 ./internal/analysis -run 'TestMultiRoots|TestTrace|TestHTTP|TestAPICollision' -v
 ```
 
+### Nebula 与 Infra Utils 框架分析
+
+LogicMap 会从 Go 源码识别 `ServiceContext` 和 `infra/utils` 的注册表。App 打开 API 调用链后，在入口函数详情展开「框架依赖」，可查看当前链路用到的逻辑实例、业务字段、方法、调用位置和注入位置。服务泳道的 gRPC 节点显示注册名，下游节点列出已识别的 Redis 和数据库访问。分析过程不连接业务数据库或 Redis。
+
+- 支持结构体初始化、后续赋值、常量索引、带存在检查的取值、单层或多层包装函数，以及可追溯的客户端和模型构造。多个可能的注入来源标为候选，动态索引无法确定时保留原调用关系。
+- 从 `GetGRPCMap`、`GetDBMap`、`GetRedisMap` 等注册表提取逻辑名，也识别 Tair、Elasticsearch、Kafka 和 RocketMQ 的客户端注入。注册名不能证明线上地址或实际执行结果。
+- 识别 `threading.AsyncRunWithWg`、`AsyncRunWithEg`、`AsyncRunSafe` 和 `NewPool` 创建的任务池。仅将能匹配同一等待对象的内联任务汇合。Redis 批量封装支持 `MGetReturnMap`、`HMGetReturnMap` 和 `MSetEXLimit1000`，后者显示秒级过期参数。
+
+```sh
+logicmap api trace POST /reports -depth 32 -db ./workspace
+logicmap api trace POST /reports -depth 32 -json ./workspace | jq '.Framework'
+```
+
+CLI 的 `-flow-html` 也包含框架依赖。旧版 SKU 专用参数已移除，动态表保留源码选表表达式。App 不再提供实时追踪按钮，跨服务部署核对仍可通过 CLI 的 `-live` 使用。
+
 ### 在自己的项目中追踪
 
 在桌面端打开网关和下游服务所在目录，搜索 HTTP 方法和路径，在 API 详情中点击「追踪调用链」。也可以从「函数」选择入口。中间面板提供四个视图。
@@ -413,7 +428,7 @@ App 的阶段图借鉴 Archify 工作流的泳道、分支连线和选中路径�
 
 ### 实时追踪 Kubernetes、Apollo 和网关
 
-初次配置只需绑定数据源，无需每次生成或导入快照。点击 App 调用链顶部的「实时追踪」使用 `default`。当前工作区内每次打开调用链都重新查询，点击「刷新」可立即重算，悬停查看版本和发布编号。点击「退出实时」或重新打开工作区恢复离线分析。CLI 也支持不同名称的环境配置。
+App 默认在本地分析调用关系，可导入路由快照。CLI 可选用 `-live` 核对跨服务调用的部署版本和路由。
 
 ```sh
 ./bin/logicmap api trace POST /reports -live default -db ./gateway ./ledger
@@ -459,7 +474,7 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
 
 #### 按调用链自动发现服务
 
-使用一份环境配置即可替代逐个填写的 `services`。App 点击「实时追踪」后打开「服务映射」，可查看工作负载、命名空间、镜像提交、Apollo 应用及其配置文件、基址项和 HTTP 路由。CLI 的 `-live default -db` 和服务总览 HTML 也展示映射。完整 JSON 使用 `Live.Mappings`，可按以下方式查看。
+使用一份环境配置即可替代逐个填写的 `services`。CLI 的 `-live default -db` 和服务总览 HTML 也展示映射。完整 JSON 使用 `Live.Mappings`，可按以下方式查看。
 
 ```sh
 ./bin/logicmap api trace POST /reports -live default -logic -json ./workspace |
@@ -502,7 +517,7 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
 
 #### 排查 HTTP 路径缺失
 
-App 在调用链中点击「实时追踪」→「服务映射」，查看 HTTP 路由、配置键、调用文件与行号。CLI 可用以下命令复核相同深度的调用链。
+使用以下命令核对 HTTP 路由、配置键、调用文件与行号。
 
 ```sh
 logicmap api trace POST /orders -live default -depth 32 -db .
@@ -512,37 +527,6 @@ logicmap api trace POST /orders -live default -depth 32 -json . | jq '.Live | {P
 - 从实际发送点回溯最多 8 层封装，支持跨模块传参、字符串拼接、格式化、常量、单一函数选项赋值、配置中的完整 URL 和部分链式客户端。只创建请求而未发送时跳过。动态地址、相对路径缺少主机、未识别到发送点会分别说明。输出省略查询参数和片段。
 - 仅向已配置的网关日志源查询有发布配置依据的主机及确定路径。源码中的固定地址单独显示。可在私有实时配置中增加与 `gateway` 同结构的 `gatewayFallback`，两者可用 `name` 标明来源，`hours` 指定 1–168 小时的窗口，省略则沿用顶层值。
 - 主来源缺少相同主机、方法、路径的记录时才补查，已有命中不重复计数。补查失败保留主结果并显示警告。若上游标识仅回显请求主机，保留流量证据并跳过服务及数据库归属推断。日志聚合次数包含其他调用方的请求。
-
-#### 按 SKU 解析动态分表
-
-在 App 打开 API 调用链，点击「SKU 分表」，输入一个或多个数字 SKU，支持逗号、空格和换行分隔。勾选「实时配置」可沿已发现的部署和 Apollo 应用核实配置。点击「选择分表配置」可补充有读取权限的本地快照。原始 SKU 在本机解析，不作为 Apollo 查询参数，也不会发起业务请求或访问数据库。
-
-```sh
-logicmap api trace POST /catalog/lookup -sku 2180001 -depth 32 -live default -db .
-logicmap api trace POST /catalog/lookup -sku 2180001,2190001,2180002 -sku-hit 2180001,2190001 -db -sku-config ./catalog.json .
-logicmap api trace POST /catalog/lookup -sku 2180001 -sku-config ./catalog.json -json . | jq '.SKU'
-```
-
-分析器从可达 Go 方法及 go.mod 指向的已缓存依赖提取十进制前缀长度、编号偏移、配置命名空间、JSON 字段、键拼接与缓存过期参数。支持按供应商分组、构造模型时传入表名、按 SKU 集合查询的模式。调用链保留已解析的 HTTP 和 gRPC 跳转，以及可确认的配置开关条件。
-
-一次最多输入 1000 项，每项 1 至 32 位数字。按供应商首次出现的顺序分组，保留前导零和组内重复项。每组展示分表依据、每项的 Redis Key 和查询条件。未核实表名时，推演以供应商映射存在为前提。
-
-- 默认对照缓存命中和未命中两条路径，展示整组未命中时的查询条件。
-- 在 App 的「假设命中」或 CLI 的 `-sku-hit` 中填写列表子集，其余项按未命中处理。例如上面的批量命令中，供应商 18 只查 `2180002`，供应商 19 全部命中，跳过查询。回写上限针对可回写的数据条数。
-- `-json` 的 `SKU[]` 每组包含 `Items` 和 `Paths`。原始静态路径保留在 `Steps`，缓存分支见 `HitSteps`、`MissSteps`。仅在识别到缓存读取及未命中集合的空判断时拆分路径。所有命中情况均为假设，即使开启实时配置也不会访问 Redis。
-
-私有实时配置可增加 `shards`，使用与 `gateway` 相同的只读命令格式。命令可引用 `{{app}}`、`{{namespace}}`、`{{prefix}}`，返回包含 `key`、`value` 的数组，其中分表值是 JSON 字符串。Redis 前缀沿用应用当前发布。仅在可读记录的供应商 ID 和表字段匹配时展示物理表。脱敏或缺失时，源码注释里的示例仅作为待核实候选，冲突时不选表。
-
-本地 JSON 示例假设源码的前 3 位减 200 得到供应商编号，分表项前缀为 `partition.`。实际配置名和字段名需与所分析的代码一致。
-
-```json
-{
-  "sources": [
-    {"namespace":"inventory","configurations":{"partition.west":"{\"vendor\":18,\"relation\":\"west_goods\"}"}},
-    {"configurations":{"cachePrefix":"catalog"}}
-  ]
-}
-```
 
 #### 从网关上游定位 Kubernetes 服务
 
@@ -574,7 +558,7 @@ logicmap api trace POST /catalog/lookup -sku 2180001 -sku-config ./catalog.json 
 
 必须精确匹配 ClusterIP、TCP 端口、命名空间和全部选择器，且已完成发布。候选冲突、镜像不唯一或提交不匹配时停止关联源码。开启 `fetchMissing` 后可下载对应提交。只在目标模块内匹配 HTTP 方法及路径，复用外层已确定的直接 gRPC 依赖部署版本。没有转发路径时按原路径匹配，无法排除未记录的重写。
 
-在 App「实时追踪 → 服务映射」展开查询，或用 CLI 的 `-db`、`-flow-html`、`-json` 查看。JSON 证据位于 `Live.Requests[].Implementation`。已识别的同配置映射开关会标出当前分支是否启用。SQL 为静态可达查询，动态分表保留选表表达式。网关总流量不能用于判断单个调用方的分支命中或 SQL 执行次数。
+使用 CLI 的 `-db`、`-flow-html`、`-json` 查看。JSON 证据位于 `Live.Requests[].Implementation`。已识别的同配置映射开关会标出当前分支是否启用。SQL 为静态可达查询，动态分表保留选表表达式。网关总流量不能用于判断单个调用方的分支命中或 SQL 执行次数。
 
 ### 核对部署版本与 HTTP 网关路由
 

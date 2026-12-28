@@ -30,7 +30,6 @@ type liveQuery struct {
 	Limit   int
 }
 type liveService struct {
-	prefixes                            []string
 	switches                            []string
 	Namespace                           string
 	Module, Workload, Image, TagPattern string
@@ -38,7 +37,6 @@ type liveService struct {
 	Apollo                              liveQuery
 }
 type liveProfile struct {
-	Shards              *liveQuery
 	Upstreams           *liveQuery
 	Discovery           *discoveryRules
 	GatewayFallback     *liveQuery
@@ -250,7 +248,7 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 			return d, errors.New("发布配置格式无效")
 		}
 		for _, p := range pairs {
-			if !slices.Contains(s.Keys, p.Key) && !slices.Contains(s.switches, p.Key) && !slices.Contains(s.prefixes, p.Key) {
+			if !slices.Contains(s.Keys, p.Key) && !slices.Contains(s.switches, p.Key) {
 				continue
 			}
 			var v string
@@ -268,15 +266,6 @@ func (s liveService) config(ctx context.Context) (configDoc, error) {
 		d.source += " · 发布 " + r.ReleaseID.String()
 	} else if profileName.MatchString(r.ReleaseKey) {
 		d.source += " · 发布 " + r.ReleaseKey
-	}
-	d.skuPrefixes = map[string]string{}
-	for _, key := range s.prefixes {
-		if v, ok := values[key]; ok {
-			if !safePrefix.MatchString(v) {
-				v = ""
-			}
-			d.skuPrefixes[key] = v
-		}
 	}
 	d.switches = map[string]string{}
 	for _, key := range s.switches {

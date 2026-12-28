@@ -166,7 +166,7 @@ func (h *httpIndex) upstreamRoute(method, route string, u *UpstreamEvidence) HTT
 			}
 		}
 	}
-	o := TraceOptions{SKU: h.r.config.SKU, upstream: true, HTTPMethod: method, URL: route, Logic: true, Root: -1, Depth: h.r.config.Depth, routes: h.r.config.routes}
+	o := TraceOptions{upstream: true, HTTPMethod: method, URL: route, Logic: true, Root: -1, Depth: h.r.config.Depth, routes: h.r.config.routes}
 	r := newResolver(o)
 	ws, err := indexScope(paths, r.collect, &o)
 	if err != nil {

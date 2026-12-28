@@ -179,6 +179,7 @@ func (w *serviceWalk) invoke(i int, c *ast.CallExpr, next int) int {
 			start = w.add(i, c, "gRPC", "调用 "+target, recv)
 			n := &w.Nodes[start-1]
 			n.RPC = edge.RPC
+			n.Registry = w.infraClient(method)
 			n.Callee = target
 			n.Candidate = edge.Candidate || note != ""
 			n.VersionNote = note
@@ -325,6 +326,11 @@ func (w *serviceWalk) statement(i int, s ast.Stmt, next, ret int) int {
 	case *ast.ForStmt:
 		return w.expr(i, x.Init, w.expr(i, x.Cond, w.loop(i, x, x.Body, next, ret)))
 	case *ast.ExprStmt:
+		if call, ok := x.X.(*ast.CallExpr); ok {
+			if fn, _ := infraTask(w.methods[i], call); fn != nil {
+				return w.detached(i, call, next)
+			}
+		}
 		if call, ok := x.X.(*ast.CallExpr); ok && receiver(call) != "" && shortName(call.Fun) == "Go" && len(call.Args) == 1 {
 			if _, ok := call.Args[0].(*ast.FuncLit); ok {
 				return w.detached(i, call, next)
@@ -397,7 +403,7 @@ func receiver(c *ast.CallExpr) string {
 
 // Match only launches on the same group, or a goroutine whose body defers
 // Done on that group. A range represents one task template per element.
-func taskCall(s ast.Stmt, group string) (*ast.CallExpr, bool) {
+func taskCall(m *method, s ast.Stmt, group string) (*ast.CallExpr, bool) {
 	repeated := false
 	if loop, ok := s.(*ast.RangeStmt); ok {
 		list := loop.Body.List
@@ -415,6 +421,11 @@ func taskCall(s ast.Stmt, group string) (*ast.CallExpr, bool) {
 	}
 	switch x := s.(type) {
 	case *ast.ExprStmt:
+		if c, ok := x.X.(*ast.CallExpr); ok {
+			if fn, key := infraTask(m, c); fn != nil && key == group {
+				return c, repeated
+			}
+		}
 		if c, ok := x.X.(*ast.CallExpr); ok && receiver(c) == group && shortName(c.Fun) == "Go" && len(c.Args) == 1 {
 			if _, ok := c.Args[0].(*ast.FuncLit); ok {
 				return c, repeated
@@ -432,6 +443,9 @@ func taskCall(s ast.Stmt, group string) (*ast.CallExpr, bool) {
 	return nil, false
 }
 func (w *serviceWalk) launch(i int, c *ast.CallExpr, join int) int {
+	if fn, _ := infraTask(w.methods[i], c); fn != nil {
+		return w.block(i, fn.Body.List, join, join)
+	}
 	if fn, ok := c.Fun.(*ast.FuncLit); ok {
 		return w.block(i, fn.Body.List, join, join)
 	}
@@ -487,7 +501,7 @@ func (w *serviceWalk) block(i int, list []ast.Stmt, next, ret int) int {
 				stmt = branch.Body.List[1]
 				guard = branch.Cond
 			}
-			call, repeated := taskCall(stmt, group)
+			call, repeated := taskCall(w.methods[i], stmt, group)
 			if call == nil {
 				break
 			}

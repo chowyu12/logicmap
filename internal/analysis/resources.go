@@ -11,6 +11,7 @@ import (
 // Resource is a source-backed client boundary. Key is an expression if its
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
+	Instance                    string `json:",omitempty"`
 	switchKey, switchWant       string
 	Host                        string `json:",omitempty"`
 	endpoint                    bool
@@ -26,7 +27,7 @@ type Resource struct {
 }
 
 func (r Resource) summary() string {
-	action := map[string]string{"GET": "读取", "SET": "写入", "SETNX": "不存在时写入", "HGET": "读取哈希字段", "HSET": "写入哈希字段", "HGETALL": "读取哈希", "DEL": "删除", "EXISTS": "检查是否存在", "EXPIRE": "设置过期时间", "INCR": "递增", "MGET": "批量读取", "MSET": "批量写入", "ZADD": "写入有序集合", "LPUSH": "写入队列", "SADD": "写入集合", "GetObject": "下载对象", "PutObject": "上传对象", "DeleteObject": "删除对象"}[r.Operation]
+	action := map[string]string{"GET": "读取", "SET": "写入", "SETNX": "不存在时写入", "HGET": "读取哈希字段", "HSET": "写入哈希字段", "HGETALL": "读取哈希", "DEL": "删除", "EXISTS": "检查是否存在", "EXPIRE": "设置过期时间", "INCR": "递增", "MGET": "批量读取", "MSETEX": "批量写入", "MSET": "批量写入", "ZADD": "写入有序集合", "LPUSH": "写入队列", "SADD": "写入集合", "GetObject": "下载对象", "PutObject": "上传对象", "DeleteObject": "删除对象"}[r.Operation]
 	if r.System == "对象存储" {
 		return action + " · " + strings.TrimPrefix(r.Key, "&")
 	}
@@ -43,7 +44,11 @@ func (r Resource) summary() string {
 	if action == "" {
 		action = r.Operation
 	}
-	text := action + " " + r.System + " " + r.Key
+	label := r.System
+	if r.Instance != "" {
+		label += " " + r.Instance + " ·"
+	}
+	text := action + " " + label + " " + r.Key
 	if r.TTL != "" {
 		text += "，过期参数 " + r.TTL
 	}
@@ -52,6 +57,14 @@ func (r Resource) summary() string {
 func (r *Resource) resolveKey(scope redisScope, c *ast.CallExpr) {
 	m := scope.m
 	k := keyOffset(m, c)
+	if r.Operation == "MSETEX" {
+		r.Key = "批量动态键"
+		r.Dynamic = true
+		if len(c.Args) == 3 {
+			r.TTL = scope.expiry(c.Args[2], 0) + " 秒"
+		}
+		return
+	}
 	expr := c.Args[k]
 	switch r.Operation {
 	case "MGET", "DEL", "UNLINK", "EXISTS":
@@ -150,7 +163,26 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 		}
 		return r
 	}
-	if !strings.Contains(receiver, "redis") && !strings.Contains(origin, "redis") {
+	if b.graph != nil {
+		for _, dep := range b.graph.Framework {
+			if dep.Function == i && dep.pos == c.Lparen && dep.Kind == "Redis" && !dep.Candidate {
+				r.Instance = dep.Instance
+				switch name {
+				case "HMGetReturnMap":
+					name = "HMGet"
+				case "MGetReturnMap":
+					name = "MGet"
+				case "MSetEXLimit1000":
+					if len(c.Args) != 3 {
+						return nil
+					}
+					r.System, r.Client, r.Operation = "Redis", dep.Field, "MSETEX"
+					return r
+				}
+			}
+		}
+	}
+	if r.Instance == "" && !strings.Contains(receiver, "redis") && !strings.Contains(origin, "redis") {
 		return nil
 	}
 	op := strings.ToUpper(name)

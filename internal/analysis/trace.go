@@ -15,19 +15,18 @@ import (
 )
 
 type TraceOptions struct {
-	SKU, SKUHit, SKUConfig string
-	upstream               bool
-	LiveProfile            string
-	live                   *liveRun
-	HTTPConfig             string
-	routes                 *routeSnapshot
-	FetchDeps              bool
-	Logic                  bool
-	CacheSource            bool
-	HTTPMethod, URL        string
-	Repo                   int
-	Func, File             string
-	Root, Line, Depth      int
+	upstream          bool
+	LiveProfile       string
+	live              *liveRun
+	HTTPConfig        string
+	routes            *routeSnapshot
+	FetchDeps         bool
+	Logic             bool
+	CacheSource       bool
+	HTTPMethod, URL   string
+	Repo              int
+	Func, File        string
+	Root, Line, Depth int
 }
 type Location struct {
 	Root, Repo int
@@ -50,7 +49,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
-	SKU            []SKUTrace       `json:",omitempty"`
+	Framework      []InfraBinding   `json:",omitempty"`
 	Live           *LiveSummary     `json:",omitempty"`
 	MissingModules []string         `json:",omitempty"`
 	Downloads      []Download       `json:",omitempty"`
@@ -703,6 +702,7 @@ func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallG
 			return graph, nil
 		}
 	}
+	r.infraBindings(&graph, queue)
 	if o.Logic {
 		graph.overview()
 		graph.Flow = buildFlow(&graph, queue, r)

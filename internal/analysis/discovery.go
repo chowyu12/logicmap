@@ -265,13 +265,7 @@ func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
 			m.Issue = "未找到唯一 Apollo 应用"
 			continue
 		}
-		var prefixes []string
-		for _, q := range b.queries {
-			if q.sku != nil && q.sku.module == name && q.sku.keyItem != "" {
-				prefixes = append(prefixes, q.sku.keyItem)
-			}
-		}
-		s := liveService{prefixes: prefixes, switches: switches[name], Module: name, Keys: m.Keys, Apollo: d.Apollo}
+		s := liveService{switches: switches[name], Module: name, Keys: m.Keys, Apollo: d.Apollo}
 		s.Apollo.Command = slices.Clone(s.Apollo.Command)
 		for i, v := range s.Apollo.Command {
 			s.Apollo.Command[i] = strings.ReplaceAll(v, "{{app}}", m.Application)
