@@ -23,6 +23,7 @@ type discoveryRules struct {
 	FetchMissing                       bool
 	ModulePrefix, Workload, TagPattern string
 	AppKeys                            []string
+	Apollo                             liveQuery
 }
 type ServiceMapping struct {
 	Namespace, Workload, Image, Revision, Application, Source, Issue string
@@ -37,8 +38,8 @@ type discoveredModule struct {
 var serviceToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,126}$`)
 
 func (d discoveryRules) validate() error {
-	if module.CheckPath(strings.TrimSuffix(d.ModulePrefix, "/")) != nil || !strings.Contains(d.Workload, "{{module}}") {
-		return fmt.Errorf("自动发现需要模块范围和工作负载模板")
+	if module.CheckPath(strings.TrimSuffix(d.ModulePrefix, "/")) != nil || !strings.Contains(d.Workload, "{{module}}") || len(d.AppKeys) == 0 || !strings.Contains(strings.Join(d.Apollo.Command, " "), "{{app}}") {
+		return fmt.Errorf("自动发现需要模块范围、工作负载模板、应用配置项和 Apollo 模板")
 	}
 	if re, err := regexp.Compile(d.TagPattern); err != nil || re.NumSubexp() != 1 {
 		return fmt.Errorf("自动发现需要镜像版本捕获组")
@@ -226,53 +227,69 @@ func appIdentity(docs []configDoc, keys []string, env string) (string, string) {
 	}
 	return "", ""
 }
-
-// Gateway evidence is scoped to addresses resolved from local module files.
-// Old profile commands for remote configuration are deliberately ignored.
-func (b *flowBuilder) localRouteDocs(run *liveRun, cfg *redisConfigs) {
-	run.snapshot.docs = nil
-	allowed := map[string]bool{}
-	for _, s := range run.profile.Services {
-		allowed[s.Module] = true
+func (b *flowBuilder) discoverApps(run *liveRun, cfg *redisConfigs) {
+	mods := run.modules(b.graph, b.methods, cfg)
+	keys := map[string][]string{}
+	switches := map[string][]string{}
+	for site, r := range b.resources {
+		if r.System == "HTTP" && r.BaseKey != "" && (r.Key != "" || r.endpoint) {
+			name := cfg.scope(b.methods[site.id].src).module.Name
+			keys[name] = append(keys[name], r.BaseKey)
+			r.switchKey, r.switchWant = requestSwitch(b.methods[site.id], site.pos, r.BaseKey)
+			if r.switchKey != "" {
+				switches[name] = append(switches[name], r.switchKey)
+			}
+		}
 	}
-	if d := run.profile.Discovery; d != nil {
-		for name, mod := range run.modules(b.graph, b.methods, cfg) {
-			m := run.summary.Mappings[name]
-			if m == nil || m.Workload == "" || m.Issue != "" {
+	d := run.profile.Discovery
+	run.snapshot.docs = run.snapshot.docs[:len(run.profile.Services)]
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	type result struct {
+		name string
+		doc  configDoc
+		err  error
+	}
+	done := make(chan result, len(mods))
+	jobs := make(chan struct{}, 4)
+	n := 0
+	for _, name := range slices.Sorted(maps.Keys(mods)) {
+		m := run.summary.Mappings[name]
+		if m == nil || m.Workload == "" || m.Issue != "" {
+			continue
+		}
+		slices.Sort(keys[name])
+		m.Keys = slices.Compact(keys[name])
+		m.Application, m.Source = appIdentity(cfg.files(mods[name].src), d.AppKeys, run.profile.Environment)
+		if m.Application == "" {
+			m.Issue = "未找到唯一 Apollo 应用"
+			continue
+		}
+		s := liveService{switches: switches[name], Module: name, Keys: m.Keys, Apollo: d.Apollo}
+		s.Apollo.Command = slices.Clone(s.Apollo.Command)
+		for i, v := range s.Apollo.Command {
+			s.Apollo.Command[i] = strings.ReplaceAll(v, "{{app}}", m.Application)
+		}
+		n++
+		go func() {
+			jobs <- struct{}{}
+			defer func() { <-jobs }()
+			doc, err := s.config(ctx)
+			done <- result{name, doc, err}
+		}()
+	}
+	for range n {
+		res := <-done
+		m := run.summary.Mappings[res.name]
+		if res.err != nil {
+			m.Issue = "Apollo · " + res.err.Error()
+			if len(res.doc.values) == 0 {
 				continue
 			}
-			allowed[name] = true
-			m.Keys = nil
-			m.Application, m.Source = appIdentity(cfg.files(mod.src), d.AppKeys, run.profile.Environment)
 		}
-	}
-	for site, r := range b.resources {
-		if r.System != "HTTP" || r.BaseKey == "" || r.Key == "" && !r.endpoint {
-			continue
-		}
-		f := b.methods[site.id].src
-		name := cfg.scope(f).module.Name
-		if !allowed[name] {
-			continue
-		}
-		ref, value := cfg.lookup(f, "", r.BaseKey)
-		u, err := url.Parse(value)
-		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || strings.ContainsAny(u.Host, "$*{}") {
-			continue
-		}
-		doc := configDoc{module: name, source: ref.Source, values: map[string]string{r.BaseKey: value}}
-		r.switchKey, r.switchWant = requestSwitch(b.methods[site.id], site.pos, r.BaseKey)
-		if r.switchKey != "" {
-			_, v := cfg.lookup(f, "", r.switchKey)
-			if switchValue(v) {
-				doc.switches = map[string]string{r.switchKey: v}
-			}
-		}
-		run.snapshot.docs = append(run.snapshot.docs, doc)
-		if m := run.summary.Mappings[name]; m != nil && !slices.Contains(m.Keys, r.BaseKey) {
-			m.Keys = append(m.Keys, r.BaseKey)
-			slices.Sort(m.Keys)
-		}
+		res.doc.source = m.Application + " · " + res.doc.source
+		run.summary.Releases[res.name] = res.doc.source
+		run.snapshot.docs = append(run.snapshot.docs, res.doc)
 	}
 }
 
@@ -385,7 +402,7 @@ func (run *liveRun) finalSummary() *LiveSummary {
 	l.Mappings = maps.Clone(l.Mappings)
 	l.Versions = maps.Clone(l.Versions)
 	for name, m := range l.Mappings {
-		if m.Workload == "" && m.Issue == "" {
+		if m.Application == "" && m.Issue == "" {
 			delete(l.Mappings, name)
 			delete(l.Versions, name)
 		}

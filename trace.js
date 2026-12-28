@@ -143,6 +143,7 @@ function databaseReport(db, reverse = true) {
    <select aria-label="分表配置来源">
    <option value="offline">仅按源码分组</option>
    <option value="file">本地映射文件</option>
+   <option value="apollo">只读 Apollo · default</option>
    </select>
    <button data-shard>解析分表</button><output aria-live="polite"></output></section>` : ""}
    ${(reverse && !db.Shard ? db.Tables : []).map((name) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
@@ -179,6 +180,7 @@ async function resolveShard(button, entry) {
     result.textContent = "正在核对分表规则与查询条件…";
     const data = JSON.parse(await invoke(entry.method ? "trace_api" : "trace_calls", {
       ...entry, httpConfig: routeFile, shardValues, shardConfig,
+      shardProfile: mode === "apollo" ? "default" : "",
     }));
     const access = [...(data.ServiceFlow?.Nodes || []).flatMap(n => n.Accesses || []),
       ...(data.Flow?.Nodes || [])].find(n => n.Database?.ShardSource === panel.dataset.source &&

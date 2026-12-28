@@ -126,7 +126,9 @@ func (b *flowBuilder) resolveHTTP() {
 	}
 	if live := h.r.config.live; live != nil {
 		live.summary.Requests = nil
-		b.localRouteDocs(live, h.config)
+		if live.profile.Discovery != nil {
+			b.discoverApps(live, h.config)
+		}
 		paths, hosts, wanted := observedPaths(b, h.config, live.snapshot.docs)
 		live.err = live.gateway(paths, hosts, wanted...)
 		if live.err != nil {

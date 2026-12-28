@@ -281,14 +281,15 @@ CLI 的 `-flow-html` 也包含框架依赖。跨服务部署核对仍可通过 C
 
 ### 动态分表与查询条件
 
-在服务泳道选中下游处理节点，展开数据库访问。能从源码追溯到分组函数、配置解码和模型构造时，详情里会显示「分表定位」。输入进入数据库分支的数字串，默认仅按源码分组。若需确认物理表名，可选择本地映射文件。分表定位全程离线。
+在服务泳道选中下游处理节点，展开数据库访问。能从源码追溯到分组函数、配置解码和模型构造时，详情里会显示「分表定位」。输入进入数据库分支的数字串，可选择仅按源码分组、读取本地映射，或用本机 `default` 配置只读查询 Apollo。默认离线，输入不会传给 Apollo。
 
 ```sh
 logicmap api trace POST /orders -db ./workspace
 logicmap api trace POST /orders -db -shard-values 20143,20211,20125 -shard-config ./mapping.json ./workspace
+logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile default ./workspace
 ```
 
-`logicmap trace` 也支持这两个参数。单次最多 100 个值，每个最多 19 位。只提供 `-shard-values` 会显示分组和条件。结合源码推断的十进制前缀、加减偏移、配置键前缀和 JSON 字段，可以将每组值对应到物理表。仅支持能追溯到单个 IN 条件的这类模型查询。
+`logicmap trace` 也支持这三个参数。单次最多 100 个值，每个最多 19 位。只提供 `-shard-values` 会显示分组和条件。结合源码推断的十进制前缀、加减偏移、配置键前缀和 JSON 字段，可以将每组值对应到物理表。仅支持能追溯到单个 IN 条件的这类模型查询。
 
 例如，某服务取订单号前三位减 200，将结果与配置中的 `zone` 匹配，再读取 `relation`。本地映射文件可以这样写，模块名和命名空间需与下游源码一致。每次使用同一环境的映射。
 
@@ -303,7 +304,7 @@ logicmap api trace POST /orders -db -shard-values 20143,20211,20125 -shard-confi
 }
 ```
 
-多个来源可用 `{"sources":[...]}` 包装。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
+多个来源可用 `{"sources":[...]}` 包装。Apollo 方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
 
 ### 在自己的项目中追踪
 
@@ -454,7 +455,7 @@ App 的阶段图借鉴 Archify 工作流的泳道、分支连线和选中路径�
 - 结果是源码候选。可识别的基址配置项会随节点展示。网关重写、运行时配置、动态 SQL 和动态分派可能改变结果。多个匹配不合并表，未命中时保留请求证据。分析不执行 PHP 或访问业务接口。
 - CLI 的 `-db` 汇总访问，JSON 的 `HTTP.Steps` 提供实现位置，`Accesses[].Database.Path` 保留从入口到查询的路径。服务端源码需要加入工作区，下面的依赖下载只补 Go 模块。
 
-### 实时追踪 Kubernetes 和网关
+### 实时追踪 Kubernetes、Apollo 和网关
 
 App 默认在本地分析调用关系，可导入路由快照。CLI 可选用 `-live` 核对跨服务调用的部署版本和路由。
 
@@ -466,7 +467,7 @@ App 默认在本地分析调用关系，可导入路由快照。CLI 可选用 `-
 
 macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/default.json`。其他平台使用 Go 用户配置目录下的 `com.chowyu12.logicmap/live/<名称>.json`。配置可执行本机工具，须由本人维护，建议权限 600。工作区和导入的离线快照均不能定义命令。使用工具自身的凭据管理，避免把令牌放入参数。
 
-下例使用 kubectl 和一个示意性的只读适配器。换成自己的工具路径、参数及 JSON 字段位置。命令按参数数组直接执行，不经过 shell，不展开环境变量。建议限定集群、命名空间、应用、环境和日志范围。
+下例使用 kubectl 和两个示意性的只读适配器。换成自己的工具路径、参数及 JSON 字段位置。命令按参数数组直接执行，不经过 shell，不展开环境变量。建议限定集群、命名空间、应用、环境和日志范围。
 
 ```json
 {
@@ -480,7 +481,12 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
     "module": "example.org/billing",
     "workload": "billing",
     "image": "registry.example.org/shop/billing",
-    "tagPattern": "^release-([a-f0-9]{7,40})$"
+    "tagPattern": "^release-([a-f0-9]{7,40})$",
+    "keys": ["ledger.base"],
+    "apollo": {
+      "command": ["/opt/bin/read-release", "prod", "billing", "application"],
+      "rows": "releases"
+    }
   }],
   "gateway": {
     "command": ["/opt/bin/query-access", "--from", "{{from}}", "--to", "{{to}}", "--hosts", "{{hosts}}", "--paths", "{{paths}}"],
@@ -491,9 +497,9 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
 ```
 
 - `rows` 是点分隔的数组路径，根数组可省略。Kubernetes 支持 Deployment 列表或包含 `name, images, replicas, updated_replicas, available_replicas` 的记录。镜像标签正则用一个捕获组提取提交或 Go 版本。通过本机 Go 获取对应源码并校验版本，沿用本机代理与私有模块设置。仅服务端注册切到部署版本，客户端保留 go.mod 版本。当前优先使用工作区内的同名本地模块，部署切换适用于缓存模块。
-- HTTP 基址仅从模块内的本地配置读取。无法确认基址时跳过对应网关查询。
+- Apollo 返回单条当前生效发布，支持 `{"release_id":42,"configurations":{"ledger.base":"https://ledger.example.org"}}` 或 configurations 下的 key/value 列表。仅使用指定的基址项。生产配置、原始日志和命令输出不写入快照。
 - 网关收到本次调用链中已配置模块的静态路径与主机。占位符 `{{from}}`、`{{to}}` 是 Unix 秒，时间窗口 1–168 小时。`{{hosts}}` 和 `{{paths}}` 是带单引号的 SQL 列表，`{{hostTerms}}` 是 JSON 字符串内以 or 连接的双引号主机词组。返回按 host、method、path、service 聚合的记录，另含正整数 hits。service 对应仓库目录名。可用 limit 防止截断的结果被当作唯一目标。
-- 每次实时追踪查询配置中列出的服务，只对匹配的基址和路径查询网关。命令失败、发布未完成或数据不完整时会提示错误，可以重试或切回源码分析。没有网关命中时保留配置或源码候选。JSON 的 Live 提供时间、版本和路由计数。`-live` 与 `-http-config` 互斥。
+- 每次实时追踪查询配置中列出的服务，只对匹配的基址和路径查询网关。命令失败、发布未完成或数据不完整时会提示错误，可以重试或切回源码分析。没有网关命中时保留配置或源码候选。JSON 的 Live 提供时间、版本、发布和路由计数。`-live` 与 `-http-config` 互斥。
 
 #### 按调用链自动发现服务
 
@@ -518,8 +524,12 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
     "modulePrefix": "example.org/",
     "workload": "prod-{{module}}",
     "tagPattern": "^release-([a-f0-9]{7,40})$",
-    "appKeys": ["app.id"],
-    "fetchMissing": true
+    "appKeys": ["apollo.app.id", "app.id"],
+    "fetchMissing": true,
+    "apollo": {
+      "command": ["/opt/bin/read-release", "prod", "{{app}}", "application"],
+      "rows": "releases"
+    }
   },
   "gateway": {
     "command": ["/opt/bin/query-access", "--from", "{{from}}", "--to", "{{to}}", "--hosts", "{{hosts}}", "--paths", "{{paths}}"],
@@ -531,7 +541,7 @@ macOS 配置路径为 `~/Library/Application Support/com.chowyu12.logicmap/live/
 
 1. 从入口和可达 gRPC 实现定位所属 Go 模块，限定在 `modulePrefix` 范围内。以除去主版本后缀的模块短名生成 `{{modules}}` 列表，按 `workload` 模板和镜像仓库末段精确匹配。跨命名空间同名、多个镜像、发布未完成等情况会标记待核实。正式与灰度版本需在工作负载模板或数据源选择器中区分。
 2. 按镜像提交复用或下载部署源码，重新追踪新增下游。工作区内的服务继续分析本地代码，并单独注明集群版本。自动发现最多处理 64 个模块、3 轮部署版本。启用 `fetchMissing` 会通过本机 Go 额外获取范围内缺失的精确客户端版本，最多 3 轮、12 个版本。
-3. 可选的 `appKeys` 用于显示模块本地的应用标识。只从模块根目录、config、configs、etc、conf 中读取当前链路引用的 HTTP 基址，优先匹配所选环境。
+3. 按 `appKeys` 优先级查找模块内环境配置，包括根目录、config、configs、etc、conf。每个键先查所选环境，再查通用文件，键名区分大小写。用唯一的应用标识替换 `{{app}}` 查询生效发布。只提取调用链中实际引用的 HTTP 基址键。
 4. 将解析到的主机和静态路径交给网关聚合查询。没有发现适用的 HTTP 路径时跳过网关。聚合结果按主机、方法、路径和目标服务核对。命中说明这条路由存在，无法证明某次入口请求实际走过该分支。
 
 #### 排查 HTTP 路径缺失
@@ -544,7 +554,7 @@ logicmap api trace POST /orders -live default -depth 32 -json . | jq '.Live | {P
 ```
 
 - 从实际发送点回溯最多 8 层封装，支持跨模块传参、字符串拼接、格式化、常量、单一函数选项赋值、配置中的完整 URL 和部分链式客户端。只创建请求而未发送时跳过。动态地址、相对路径缺少主机、未识别到发送点会分别说明。输出省略查询参数和片段。
-- 仅向已配置的网关日志源查询有本地配置依据的主机及确定路径。源码中的固定地址单独显示。可在私有实时配置中增加与 `gateway` 同结构的 `gatewayFallback`，两者可用 `name` 标明来源，`hours` 指定 1–168 小时的窗口，省略则沿用顶层值。
+- 仅向已配置的网关日志源查询有发布配置依据的主机及确定路径。源码中的固定地址单独显示。可在私有实时配置中增加与 `gateway` 同结构的 `gatewayFallback`，两者可用 `name` 标明来源，`hours` 指定 1–168 小时的窗口，省略则沿用顶层值。
 - 主来源缺少相同主机、方法、路径的记录时才补查，已有命中不重复计数。补查失败保留主结果并显示警告。若上游标识仅回显请求主机，保留流量证据并跳过服务及数据库归属推断。日志聚合次数包含其他调用方的请求。
 
 #### 从网关上游定位 Kubernetes 服务

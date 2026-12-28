@@ -2,7 +2,7 @@ package analysis
 
 import (
 	"bytes"
-
+	"context"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -509,8 +509,10 @@ func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 }
 
 type shardLookup struct {
-	docs   []configDoc
-	values []string
+	docs    []configDoc
+	profile liveProfile
+	values  []string
+	cache   map[string][]shardRow
 }
 type shardRow struct{ Key, Value string }
 
@@ -518,10 +520,10 @@ var shardNumber = regexp.MustCompile("^[0-9]{1,19}$")
 var shardName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 
 func (o *TraceOptions) initShards() error {
-	if o.ShardValues == "" && o.ShardConfig == "" {
+	if o.ShardValues == "" && o.ShardProfile == "" && o.ShardConfig == "" {
 		return nil
 	}
-	l := &shardLookup{}
+	l := &shardLookup{cache: map[string][]shardRow{}}
 	for _, code := range strings.Split(o.ShardValues, ",") {
 		code = strings.TrimSpace(code)
 		if !shardNumber.MatchString(code) || len(l.values) >= 100 {
@@ -532,11 +534,24 @@ func (o *TraceOptions) initShards() error {
 		}
 	}
 	if o.ShardConfig != "" {
+		if o.ShardProfile != "" {
+			return fmt.Errorf("本地映射和 Apollo 分表配置只能选择一种")
+		}
 		docs, err := readConfigFile(o.ShardConfig, "本地分表映射")
 		if err != nil {
 			return err
 		}
 		l.docs = docs
+	}
+	if o.ShardProfile != "" {
+		p, err := loadProfile(o.ShardProfile)
+		if err != nil {
+			return err
+		}
+		if p.Discovery == nil || p.Shards == nil {
+			return fmt.Errorf("配置缺少 discovery 或 shards 查询")
+		}
+		l.profile = p
 	}
 	o.shards = l
 	o.Logic = true
@@ -555,7 +570,24 @@ func (l *shardLookup) rows(s *shardRule, cfg *redisConfigs, f *source) ([]shardR
 		}
 		return rows, "本地映射 · " + s.namespace
 	}
-	return nil, "仅按源码分组"
+	p := l.profile
+	if p.Shards == nil {
+		return nil, "未读取配置"
+	}
+	app, _ := appIdentity(cfg.files(f), p.Discovery.AppKeys, p.Environment)
+	if !serviceToken.MatchString(app) || !serviceToken.MatchString(s.namespace) || !baseKeyName.MatchString(s.prefix) {
+		return nil, "未确认应用或配置来源"
+	}
+	k := app + "/" + s.namespace + "/" + s.prefix
+	if rows, ok := l.cache[k]; ok {
+		return rows, "Apollo · " + p.Environment + " · " + app
+	}
+	var rows []shardRow
+	if err := p.Shards.read(context.Background(), &rows, "{{app}}", app, "{{namespace}}", s.namespace, "{{prefix}}", s.prefix); err != nil {
+		return nil, "Apollo 读取失败"
+	}
+	l.cache[k] = rows
+	return rows, "Apollo · " + p.Environment + " · " + app
 }
 
 func (s *shardRule) table(rows []shardRow, id string) string {
@@ -636,7 +668,7 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 		return
 	}
 	rows, source := l.rows(s, b.resolver.http.config, b.methods[id].src)
-	if len(l.docs) > 0 {
+	if len(l.docs) > 0 || strings.HasPrefix(source, "Apollo ·") {
 		matched, valid := 0, 0
 		for _, row := range rows {
 			if strings.HasPrefix(row.Key, s.prefix) {
