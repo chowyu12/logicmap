@@ -140,12 +140,17 @@ function databaseReport(db, reverse = true) {
    <b>分表定位</b>
    <p>输入进入查询分支的数字串，多个值用逗号分隔。选择 Apollo 时可留空，仅核对配置来源。</p>
    <input aria-label="分表输入" maxlength="2000" placeholder="输入分表值">
-   <select aria-label="分表配置来源">
+   <select data-shard-mode aria-label="分表配置来源">
    <option value="offline">仅按源码分组</option>
    <option value="file">本地映射文件</option>
+   <option value="direct">直连 Apollo Config Service</option>
    <option value="apollo">只读 Apollo · default</option>
    <option value="combined">Apollo + 本地客户端快照</option>
    </select>
+   <label data-direct-profile hidden>本机配置名
+    <input aria-label="Config Service 配置名" maxlength="64" value="apollo">
+    只读获取当前下发配置，无法证明进程已刷新或 SQL 已执行。
+   </label>
    <button data-shard>解析分表</button><output aria-live="polite"></output></section>` : ""}
    ${(reverse && !db.Shard ? db.Tables : []).map((name) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
    ${db.Operation ? `<strong>${esc([db.Engine, db.Operation].filter(Boolean).join(" "))}</strong>` : ""}
@@ -164,17 +169,29 @@ function databaseReport(db, reverse = true) {
    )}
    </div>`;
 }
+layer.addEventListener("change", (event) => {
+  if (!event.target.matches("[data-shard-mode]")) return;
+  const panel = event.target.closest(".shardLookup");
+  panel.querySelector("[data-direct-profile]").hidden = event.target.value !== "direct";
+  panel.querySelector("output").textContent = "";
+});
 async function resolveShard(button, entry) {
   const panel = button.closest(".shardLookup");
   const result = panel.querySelector("output");
   const shardValues = panel.querySelector("input").value.trim().replaceAll("，", ",");
   const mode = panel.querySelector("select").value;
-  const checkApollo = mode === "apollo" || mode === "combined";
+  const checkApollo = mode === "apollo" || mode === "combined" || mode === "direct";
+  const profile = mode === "direct" ? panel.querySelector("[data-direct-profile] input").value.trim() : "default";
+  if (checkApollo && !/^[a-zA-Z0-9_-]{1,64}$/.test(profile)) {
+    result.textContent = "请输入本机配置名，仅限字母、数字、下划线和连字符。";
+    return;
+  }
   if ((!checkApollo || shardValues) && !/^\d{1,19}(?:\s*,\s*\d{1,19}){0,99}$/.test(shardValues)) {
     result.textContent = "请输入 1–100 个数字串，每个不超过 19 位。";
     return;
   }
-  button.disabled = true;
+  const controls = panel.querySelectorAll("button, select, input");
+  controls.forEach(el => { el.disabled = true; });
   result.textContent = "";
   try {
     const shardConfig = mode === "file" || mode === "combined" ? await invoke("pick_config") : "";
@@ -182,8 +199,9 @@ async function resolveShard(button, entry) {
     result.textContent = "正在核对分表规则与查询条件…";
     const data = JSON.parse(await invoke(entry.method ? "trace_api" : "trace_calls", {
       ...entry, httpConfig: routeFile, shardValues, shardConfig,
-      shardProfile: checkApollo ? "default" : "",
+      shardProfile: mode === "direct" ? "direct:" + profile : checkApollo ? profile : "",
     }));
+    if (panel.querySelector("select").value !== mode) return;
     const access = [...(data.ServiceFlow?.Nodes || []).flatMap(n => n.Accesses || []),
       ...(data.Flow?.Nodes || [])].find(n => n.Database?.ShardSource === panel.dataset.source &&
         JSON.stringify(n.Database.Path) === panel.dataset.path);
@@ -196,7 +214,7 @@ async function resolveShard(button, entry) {
   } catch (error) {
     result.textContent = String(error);
   } finally {
-    button.disabled = false;
+    controls.forEach(el => { el.disabled = false; });
   }
 }
 function render(g, entry) {

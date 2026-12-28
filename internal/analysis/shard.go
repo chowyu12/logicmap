@@ -544,11 +544,20 @@ func (o *TraceOptions) initShards() error {
 		l.docs = docs
 	}
 	if o.ShardProfile != "" {
-		p, err := loadProfile(o.ShardProfile)
+		name, direct := strings.CutPrefix(o.ShardProfile, "direct:")
+		p, err := readProfile(name)
 		if err != nil {
 			return err
 		}
-		if p.Discovery == nil || p.Shards == nil {
+		if p.ConfigService != nil {
+			if err := p.ConfigService.validate(p.ShardCluster); err != nil {
+				return err
+			}
+		} else if direct {
+			return fmt.Errorf("此配置缺少 configService，未执行其他查询")
+		} else if err := p.validateLive(); err != nil {
+			return err
+		} else if p.Discovery == nil || p.Shards == nil {
 			return fmt.Errorf("配置缺少 discovery 或 shards 查询")
 		}
 		l.profile = p
@@ -646,7 +655,16 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 	for _, key := range ids {
 		name := s.table(found.rows, key)
 		local := s.table(found.local, key)
-		if name == "" && local != "" {
+		if l.profile.ConfigService != nil {
+			if name == "" {
+				name = "物理表未确认"
+			} else if local != "" && local != name {
+				q.Rules = append(q.Rules, s.idField+"="+key+" 本地映射与当前下发不一致")
+			}
+			if l.profile.ConfigService.Simulation && shardName.MatchString(name) {
+				name = "模拟 · " + name
+			}
+		} else if name == "" && local != "" {
 			name = "本地候选 · " + local
 			q.Rules = append(q.Rules, s.idField+"="+key+" 使用本地候选，未核实线上映射")
 		} else if local != "" && name != local {

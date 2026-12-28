@@ -304,7 +304,38 @@ logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile def
 }
 ```
 
-多个来源可用 `{"sources":[...]}` 包装。Apollo 方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
+多个来源可用 `{"sources":[...]}` 包装。命令适配器方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
+
+#### 直连 Apollo Config Service
+
+在 App「分表定位」选择「直连 Apollo Config Service」，输入本机配置名（默认 `apollo`）。CLI 的 `api trace` 和 `trace` 使用同一份配置。直连模式无需导入快照，也无需 Kubernetes、工作负载发现或 `-live`。
+
+在用户配置目录的 `com.chowyu12.logicmap/live/apollo.json` 保存以下独立配置，macOS 用户配置目录为 `~/Library/Application Support`。文件仅允许本人写入，建议权限 `0600`。替换为已获授权的地址、消费方应用和命名空间。
+
+```json
+{
+  "environment": "test",
+  "shardCluster": "default",
+  "configService": {
+    "url": "https://config.example.org",
+    "apps": {
+      "orders.api": {
+        "namespaces": ["routing"]
+      }
+    }
+  }
+}
+```
+
+```sh
+logicmap api trace POST /orders -db -shard-profile direct:apollo -shard-values 20143,20211 ./workspace
+```
+
+- `direct:` 要求配置中存在 `configService`，不会执行命令适配器。省略分表值时仅核对来源和匹配数量。未传配置名时仍默认离线。
+- `environment` 用于匹配源码旁的应用配置，实际环境由服务地址决定。默认依次检查 `Apollo.AppID`、`apollo.app.id`、`app.id`、`Name`，可通过 `configService.appKeys` 覆盖。只请求授权列表内的消费方和命名空间。
+- 按应用可选填 `ip`、`label` 匹配灰度范围，以及 `secretEnv` 指定签名密钥所在的进程环境变量名。签名请求要求 HTTPS 或回环地址。请勿将密钥写入仓库。使用隔离测试服务时可添加 `configService.simulation: true` 标记模拟结果。
+- 通过 `GET /configs/{appId}/{cluster}/{namespace}` 请求完整发布，校验应用、集群、命名空间和发布标识。相同查询范围在一次分析中复用。禁止跟随重定向，超时 5 秒，响应上限 2 MiB。分组输入留在本机，配置原文和发布标识不进入报告。
+- 返回的是该请求范围当前可获取的映射。灰度参数不同、实例未刷新或业务缓存命中都会影响实际执行。查询失败、返回范围不匹配或无匹配分组时，不会用本地候选补成已确认表名。
 
 #### 核对 Apollo 配置来源
 

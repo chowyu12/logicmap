@@ -37,6 +37,7 @@ type liveService struct {
 	Apollo                              liveQuery
 }
 type liveProfile struct {
+	ConfigService               *apolloService
 	ShardNamespaces, ShardUsage *liveQuery
 	ShardCluster                string
 	PublicValuesHidden          bool
@@ -80,7 +81,7 @@ type liveRun struct {
 	err          error
 }
 
-func loadProfile(name string) (liveProfile, error) {
+func readProfile(name string) (liveProfile, error) {
 	var p liveProfile
 	dir, err := os.UserConfigDir()
 	if err != nil || !profileName.MatchString(name) {
@@ -92,22 +93,37 @@ func loadProfile(name string) (liveProfile, error) {
 		return p, fmt.Errorf("请先在用户配置目录创建仅本人可写的实时配置 %s", file)
 	}
 	data, err := os.ReadFile(file)
-	if err != nil || json.Unmarshal(data, &p) != nil || !profileName.MatchString(p.Environment) || len(p.Services) == 0 && p.Discovery == nil || len(p.Services) > 32 || p.Hours < 1 || p.Hours > 168 {
-		return p, errors.New("实时配置无效，请检查环境、服务和时间窗口")
+	if err != nil || json.Unmarshal(data, &p) != nil || !profileName.MatchString(p.Environment) {
+		return p, errors.New("配置文件或环境无效")
+	}
+	return p, nil
+}
+
+func loadProfile(name string) (liveProfile, error) {
+	p, err := readProfile(name)
+	if err != nil {
+		return p, err
+	}
+	return p, p.validateLive()
+}
+
+func (p liveProfile) validateLive() error {
+	if len(p.Services) == 0 && p.Discovery == nil || len(p.Services) > 32 || p.Hours < 1 || p.Hours > 168 {
+		return errors.New("实时配置无效，请检查环境、服务和时间窗口")
 	}
 	if p.Discovery != nil {
 		if err := p.Discovery.validate(); err != nil {
-			return p, err
+			return err
 		}
 	}
 	seen := map[string]bool{}
 	for _, s := range p.Services {
 		if seen[s.Module] || module.CheckPath(s.Module) != nil || s.Workload == "" || s.Image == "" || len(s.Keys) == 0 {
-			return p, errors.New("请配置唯一模块、工作负载、镜像名和配置项")
+			return errors.New("请配置唯一模块、工作负载、镜像名和配置项")
 		}
 		seen[s.Module] = true
 	}
-	return p, nil
+	return nil
 }
 
 type limitedOutput struct{ buf bytes.Buffer }

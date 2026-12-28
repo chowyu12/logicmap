@@ -62,6 +62,9 @@ func (s shardScope) usage(rows []usageInfo) []string {
 }
 
 func (s shardScope) lookup(p liveProfile) shardResult {
+	if p.ConfigService != nil {
+		return p.ConfigService.lookup(s)
+	}
 	var result shardResult
 	note := func(v string) { result.notes = append(result.notes, v) }
 	scope := s.Env
@@ -166,11 +169,11 @@ func (s shardScope) lookup(p liveProfile) shardResult {
 func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) shardResult {
 	var result shardResult
 	p := l.profile
-	if p.Shards == nil && len(l.docs) == 0 {
+	if p.ConfigService == nil && p.Shards == nil && len(l.docs) == 0 {
 		return shardResult{notes: []string{"未读取配置，仅按源码分组"}}
 	}
 	module := cfg.scope(f).module.Name
-	if len(l.docs) > 0 && p.Shards == nil {
+	if p.ConfigService == nil && len(l.docs) > 0 && p.Shards == nil {
 		for _, doc := range l.docs {
 			if doc.namespace != rule.namespace || doc.module == "" || doc.module != module {
 				continue
@@ -185,7 +188,13 @@ func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) sha
 		return result
 	}
 	docs := cfg.files(f)
-	app, source := appIdentity(docs, p.Discovery.AppKeys, p.Environment)
+	var keys []string
+	if p.ConfigService != nil {
+		keys = p.ConfigService.AppKeys
+	} else {
+		keys = p.Discovery.AppKeys
+	}
+	app, source := appIdentity(docs, keys, p.Environment)
 	if !serviceToken.MatchString(app) || !serviceToken.MatchString(rule.namespace) || !baseKeyName.MatchString(rule.prefix) || p.ShardCluster != "" && !serviceToken.MatchString(p.ShardCluster) {
 		return shardResult{notes: []string{"未确认应用或配置来源"}}
 	}

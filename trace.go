@@ -16,7 +16,7 @@ func trace(args []string, w io.Writer) error {
 	var o analysis.TraceOptions
 	flags.StringVar(&o.ShardValues, "shard-values", "", "进入分表分支的数字串，逗号分隔")
 	flags.StringVar(&o.ShardConfig, "shard-config", "", "本地分表映射文件")
-	flags.StringVar(&o.ShardProfile, "shard-profile", "", "仅查询 Apollo 分表映射的本机配置名")
+	flags.StringVar(&o.ShardProfile, "shard-profile", "", "只读获取 Apollo 分表映射的本机配置名（direct:名称 仅直连 Config Service）")
 
 	var format flowFormat
 	format.bind(flags)
