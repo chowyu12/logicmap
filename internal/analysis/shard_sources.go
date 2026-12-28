@@ -16,6 +16,7 @@ type shardResult struct {
 	notes       []string
 }
 type namespaceInfo struct {
+	Owner  string `json:"owner_app_id"`
 	Name   string
 	Public *bool `json:"is_public"`
 }
@@ -38,10 +39,13 @@ func (s shardScope) check(obj map[string]json.RawMessage) error {
 	return nil
 }
 
+func (s shardScope) matches(r usageInfo) bool {
+	return s.Cluster != "" && strings.EqualFold(r.Env, s.Env) && r.Cluster == s.Cluster && r.Namespace == s.Namespace && strings.HasPrefix(r.Key, s.Prefix) && serviceToken.MatchString(r.App)
+}
 func (s shardScope) usage(rows []usageInfo) []string {
 	keys := map[string]map[string]bool{}
 	for _, r := range rows {
-		if s.Cluster == "" || !strings.EqualFold(r.Env, s.Env) || r.Cluster != s.Cluster || r.Namespace != s.Namespace || !strings.HasPrefix(r.Key, s.Prefix) || !serviceToken.MatchString(r.App) {
+		if !s.matches(r) {
 			continue
 		}
 		if keys[r.App] == nil {
@@ -68,6 +72,7 @@ func (s shardScope) lookup(p liveProfile) shardResult {
 	args := []string{"{{app}}", s.App, "{{namespace}}", s.Namespace, "{{prefix}}", s.Prefix, "{{env}}", s.Env, "{{cluster}}", s.Cluster}
 	ctx := context.Background()
 	public := false
+	var owner string
 	if p.ShardNamespaces != nil {
 		var list []namespaceInfo
 		nsScope := s
@@ -79,13 +84,20 @@ func (s shardScope) lookup(p liveProfile) shardResult {
 			for _, ns := range list {
 				if ns.Name == s.Namespace {
 					found = true
+					if serviceToken.MatchString(ns.Owner) {
+						owner = ns.Owner
+					}
 					public = public || ns.Public != nil && *ns.Public
 				}
 			}
 			if !found {
 				note("应用命名空间列表中未发现该名称，请核对应用与环境")
 			} else if public {
-				note("公共命名空间 · 应用自身的配置列表可能不含公共来源的键")
+				note(fmt.Sprintf("订阅请求 · %s → Apollo Config Service → %s / %s", s.App, s.Cluster, s.Namespace))
+				note("公共命名空间 · 标准 Apollo 由服务端解析归属并合并发布，应用侧同名键优先。客户端读取合并后的命名空间缓存")
+				if owner != "" {
+					note("命名空间元数据标明的归属应用 · " + owner)
+				}
 			}
 		}
 	}
@@ -129,6 +141,21 @@ func (s shardScope) lookup(p liveProfile) shardResult {
 			note("配置键来源核对失败 · " + err.Error())
 		} else if names := s.usage(usage); len(names) > 0 {
 			note("同环境、集群、命名空间的键来源 · " + strings.Join(names, "、") + "。仅作来源线索，不合并其他应用的值")
+			if public && owner == "" {
+				candidates := map[string]bool{}
+				for _, u := range usage {
+					if u.App != s.App && s.matches(u) {
+						candidates[u.App] = true
+					}
+				}
+				if len(candidates) == 1 {
+					for candidate := range candidates {
+						note(fmt.Sprintf("公共来源候选 · %s → %s。仅发现一个其他应用有同前缀键，缺少归属或客户端生效快照，不能确认继承结果", candidate, s.App))
+					}
+				} else if len(candidates) > 1 {
+					note("多个应用存在同前缀键，无法唯一定位公共来源")
+				}
+			}
 		} else {
 			note("未查到同环境、集群、命名空间的键来源")
 		}
@@ -143,7 +170,7 @@ func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) sha
 		return shardResult{notes: []string{"未读取配置，仅按源码分组"}}
 	}
 	module := cfg.scope(f).module.Name
-	if len(l.docs) > 0 {
+	if len(l.docs) > 0 && p.Shards == nil {
 		for _, doc := range l.docs {
 			if doc.namespace != rule.namespace || doc.module == "" || doc.module != module {
 				continue
@@ -195,20 +222,41 @@ func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) sha
 	}
 	result.rows = remote.rows
 	result.notes = append(result.notes, remote.notes...)
-	for _, doc := range docs {
-		if scope.Cluster == "" || doc.namespace != scope.Namespace || !strings.EqualFold(doc.env, scope.Env) || doc.cluster != scope.Cluster || doc.app != scope.App || doc.module != "" && doc.module != module {
-			continue
+	// A client backup is evidence only for its own AppID, not a public
+	// provider's application. Never upload the file or mix namespaces.
+	collect := func(doc configDoc, explicit bool) {
+		if scope.Cluster == "" || doc.namespace != scope.Namespace || doc.cluster != scope.Cluster || doc.app != scope.App || doc.module != "" && doc.module != module {
+			return
 		}
+		if !strings.EqualFold(doc.env, scope.Env) && !(explicit && doc.env == "") {
+			return
+		}
+		count := 0
 		for k, v := range doc.values {
 			if strings.HasPrefix(k, scope.Prefix) {
 				result.local = append(result.local, shardRow{k, v})
+				count++
 			}
 		}
+		if count > 0 {
+			label := "同范围本地映射"
+			if explicit {
+				label = "导入的客户端配置"
+			}
+			if doc.env == "" {
+				label += "（未标环境，不能确认线上生效）"
+			}
+			result.notes = append(result.notes, fmt.Sprintf("%s · 匹配 %d 项，仅作候选", label, count))
+		}
+	}
+	for _, doc := range docs {
+		collect(doc, false)
+	}
+	for _, doc := range l.docs {
+		collect(doc, true)
 	}
 	if len(result.local) == 0 {
-		result.notes = append(result.notes, "模块本地未找到相同应用、环境、集群和命名空间的分表映射")
-	} else {
-		result.notes = append(result.notes, fmt.Sprintf("同范围本地映射 · %d 项，仅作候选", len(result.local)))
+		result.notes = append(result.notes, "未找到与该客户端匹配的本地分表映射")
 	}
 	return result
 }

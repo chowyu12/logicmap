@@ -23,7 +23,7 @@ func TestShardDiagnosticsPublicSources(t *testing.T) {
 		q := testProvider(t, tc.data)
 		res := scope.lookup(liveProfile{Shards: &q, ShardUsage: &usage, ShardNamespaces: &ns, PublicValuesHidden: true})
 		notes := strings.Join(res.notes, " ")
-		if len(res.rows) != 0 || !strings.Contains(notes, tc.want) || !strings.Contains(notes, "shared（1 个键）") || !strings.Contains(notes, "隐藏公共配置值") || strings.Contains(notes, "private") || strings.Contains(notes, "App") {
+		if len(res.rows) != 0 || !strings.Contains(notes, tc.want) || !strings.Contains(notes, "shared（1 个键）") || !strings.Contains(notes, "公共来源候选 · shared → shop") || !strings.Contains(notes, "隐藏公共配置值") || strings.Contains(notes, "private") || strings.Contains(notes, "App") {
 			t.Fatal(notes)
 		}
 	}
@@ -59,5 +59,26 @@ func TestShardLocalEvidence(t *testing.T) {
 	hit = l.resolve(s, cfg, sourceFile)
 	if len(hit.local) != 0 || len(l.cache) != 1 || !strings.Contains(strings.Join(hit.notes, " "), "不一致") {
 		t.Fatal(hit.notes)
+	}
+}
+
+func TestClientSnapshotScope(t *testing.T) {
+	f := &source{unit: &unit{repo: 0}, path: "reader.go"}
+	cfg := &redisConfigs{repos: []Repository{{Modules: []Module{{Path: ".", Name: "example.org/shop"}}}}, local: map[configScope][]configDoc{}}
+	cfg.local[cfg.scope(f)] = []configDoc{{env: "prod", source: "app.yaml", values: map[string]string{"Name": "shop"}}}
+	docs, err := decodeConfig(strings.NewReader(`{"sources":[
+ {"appId":"shop","namespaceName":"orders","cluster":"main","configurations":{"route.a":"{\"id\":3,\"table\":\"orders_a\"}"}},
+ {"appId":"shared","namespaceName":"orders","cluster":"main","configurations":{"route.a":"{\"id\":3,\"table\":\"wrong_owner\"}"}},
+ {"appId":"shop","namespaceName":"orders","cluster":"main","env":"dev","configurations":{"route.a":"{\"id\":3,\"table\":\"wrong_environment\"}"}}
+ ]}`), "client", ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := testProvider(t, `{"data":{"rows":[]}}`)
+	l := shardLookup{docs: docs, profile: liveProfile{Discovery: &discoveryRules{AppKeys: []string{"Name"}}, Shards: &q, Environment: "prod", ShardCluster: "main"}, cache: map[shardScope]shardResult{}}
+	rule := &shardRule{prefix: "route.", namespace: "orders", idField: "id", tableField: "table"}
+	res := l.resolve(rule, cfg, f)
+	if len(res.local) != 1 || len(res.rows) != 0 || rule.table(res.local, "3") != "orders_a" || !strings.Contains(strings.Join(res.notes, " "), "未标环境") {
+		t.Fatal(res.notes)
 	}
 }

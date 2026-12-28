@@ -19,6 +19,7 @@ import (
 // Rules are discovered only for a reachable dynamic model call. Never run
 // workspace code, or import a different version of a helper on a cache miss.
 type shardRule struct {
+	loading                                []string
 	namespace, prefix, idField, tableField string
 	width, offset, bits                    int
 	positive, numeric                      bool
@@ -182,7 +183,7 @@ func (s *shardRule) mapping(cfg *redisConfigs, f *source, group, table string) {
 						}
 						if decode, ok := a.Rhs[0].(*ast.CallExpr); ok && len(decode.Args) == 1 {
 							if sel, ok := decode.Fun.(*ast.SelectorExpr); ok {
-								s.namespace = cfg.namespace(src, shortName(decode.Args[0]))
+								s.bindConfig(cfg, src, fn, decode, group)
 								s.schema(shardFunction(r.shardPackage(src, ident(sel.X)), sel.Sel.Name), table)
 								s.evidence = append(s.evidence, src.path+" · "+fn.Name.Name)
 								if s.tableField != "" {
@@ -232,7 +233,7 @@ func (s *shardRule) mapping(cfg *redisConfigs, f *source, group, table string) {
 							if !ok || ident(field.X) != ident(loop.Value) {
 								continue
 							}
-							s.namespace = cfg.namespace(src, shortName(decode.Args[0]))
+							s.bindConfig(cfg, src, fn, decode, group)
 							s.schema(shardFunction(r.shardPackage(src, ident(sel.X)), sel.Sel.Name), field.Sel.Name)
 							s.evidence = append(s.evidence, src.path+" · "+fn.Name.Name)
 							return
@@ -536,9 +537,6 @@ func (o *TraceOptions) initShards() error {
 		}
 	}
 	if o.ShardConfig != "" {
-		if o.ShardProfile != "" {
-			return fmt.Errorf("本地映射和 Apollo 分表配置只能选择一种")
-		}
 		docs, err := readConfigFile(o.ShardConfig, "本地分表映射")
 		if err != nil {
 			return err
@@ -590,6 +588,7 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 		return
 	}
 	q.Shard = true
+	q.Rules = append(q.Rules, s.loading...)
 	q.ShardSource = s.namespace + " / " + s.prefix + "*"
 	q.Rules = append(q.Rules, fmt.Sprintf("分表规则 · %s 前 %d 位转十进制整数，偏移 %+d 得到 %s", field, s.width, s.offset, s.idField),
 		fmt.Sprintf("选表 · %s / %s* 中按 %s 匹配，读取 %s", s.namespace, s.prefix, s.idField, s.tableField),

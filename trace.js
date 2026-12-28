@@ -144,6 +144,7 @@ function databaseReport(db, reverse = true) {
    <option value="offline">仅按源码分组</option>
    <option value="file">本地映射文件</option>
    <option value="apollo">只读 Apollo · default</option>
+   <option value="combined">Apollo + 本地客户端快照</option>
    </select>
    <button data-shard>解析分表</button><output aria-live="polite"></output></section>` : ""}
    ${(reverse && !db.Shard ? db.Tables : []).map((name) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
@@ -168,19 +169,20 @@ async function resolveShard(button, entry) {
   const result = panel.querySelector("output");
   const shardValues = panel.querySelector("input").value.trim().replaceAll("，", ",");
   const mode = panel.querySelector("select").value;
-  if ((mode !== "apollo" || shardValues) && !/^\d{1,19}(?:\s*,\s*\d{1,19}){0,99}$/.test(shardValues)) {
+  const checkApollo = mode === "apollo" || mode === "combined";
+  if ((!checkApollo || shardValues) && !/^\d{1,19}(?:\s*,\s*\d{1,19}){0,99}$/.test(shardValues)) {
     result.textContent = "请输入 1–100 个数字串，每个不超过 19 位。";
     return;
   }
   button.disabled = true;
   result.textContent = "";
   try {
-    const shardConfig = mode === "file" ? await invoke("pick_config") : "";
+    const shardConfig = mode === "file" || mode === "combined" ? await invoke("pick_config") : "";
     if (shardConfig == null || !panel.isConnected) return;
     result.textContent = "正在核对分表规则与查询条件…";
     const data = JSON.parse(await invoke(entry.method ? "trace_api" : "trace_calls", {
       ...entry, httpConfig: routeFile, shardValues, shardConfig,
-      shardProfile: mode === "apollo" ? "default" : "",
+      shardProfile: checkApollo ? "default" : "",
     }));
     const access = [...(data.ServiceFlow?.Nodes || []).flatMap(n => n.Accesses || []),
       ...(data.Flow?.Nodes || [])].find(n => n.Database?.ShardSource === panel.dataset.source &&

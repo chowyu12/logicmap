@@ -310,6 +310,16 @@ logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile def
 
 在「分表定位」选择只读 Apollo，留空分表值就能检查来源。CLI 使用 `logicmap api trace POST /orders -db -shard-profile default ./workspace`。JSON 输出的 `Database.ShardDiagnostics` 会列出本地应用标识来源、集群、命名空间属性、匹配数量和本地映射情况。未指定配置时仍默认离线。
 
+对使用 Infra Utils 的服务，分表规则还会列出能从源码定位的启动入口、命名空间读取、映射转换和变更监听。若监听器重建映射前未直接重读配置，会提示可能沿用启动值。命名空间元数据可提供 `owner_app_id` 表示归属应用。其他应用的同前缀键只用于提示可能的公共来源，不会用于选表。
+
+App 可选「Apollo + 本地客户端快照」，CLI 可同时传入两种来源。
+
+```sh
+logicmap api trace POST /orders -db -shard-profile default -shard-config ./client.json -shard-values 20143,20211 ./workspace
+```
+
+导入 agollo JSON 备份时，`appId`、`cluster` 和 `namespaceName` 必须与消费方匹配，映射来自 `configurations`。环境不符时忽略该文件。显式导入的无环境备份会标注环境未核实。快照仅在本地解析，推导的表名标为候选，不能证明运行中的实例已经加载该版本。
+
 可在已有私有 profile 中为 `shards` 补充以下可选字段。数据源命令仅来自用户私有配置。示例中的程序路径需替换为已授权的只读适配器。
 
 ```json
