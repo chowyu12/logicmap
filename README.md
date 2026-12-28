@@ -515,14 +515,21 @@ logicmap api trace POST /orders -live default -depth 32 -json . | jq '.Live | {P
 
 #### 按 SKU 解析动态分表
 
-在 App 打开 API 调用链，点击「SKU 分表」，输入数字 SKU。勾选「实时配置」可沿已发现的部署和 Apollo 应用核实配置。点击「选择分表配置」可补充有读取权限的本地快照。原始 SKU 在本机解析，不作为 Apollo 查询参数，也不会发起业务请求或访问数据库。
+在 App 打开 API 调用链，点击「SKU 分表」，输入一个或多个数字 SKU，支持逗号、空格和换行分隔。勾选「实时配置」可沿已发现的部署和 Apollo 应用核实配置。点击「选择分表配置」可补充有读取权限的本地快照。原始 SKU 在本机解析，不作为 Apollo 查询参数，也不会发起业务请求或访问数据库。
 
 ```sh
 logicmap api trace POST /catalog/lookup -sku 2180001 -depth 32 -live default -db .
+logicmap api trace POST /catalog/lookup -sku 2180001,2190001,2180002 -sku-hit 2180001,2190001 -db -sku-config ./catalog.json .
 logicmap api trace POST /catalog/lookup -sku 2180001 -sku-config ./catalog.json -json . | jq '.SKU'
 ```
 
-分析器从可达 Go 方法及 go.mod 指向的已缓存依赖提取十进制前缀长度、编号偏移、配置命名空间、JSON 字段、键拼接与缓存过期参数。支持按供应商分组、构造模型时传入表名、按 SKU 集合查询的模式。调用链保留已解析的 HTTP 和 gRPC 跳转，以及可确认的配置开关条件。每次输入模拟单个 SKU，不代表实际命中缓存或执行 SQL。
+分析器从可达 Go 方法及 go.mod 指向的已缓存依赖提取十进制前缀长度、编号偏移、配置命名空间、JSON 字段、键拼接与缓存过期参数。支持按供应商分组、构造模型时传入表名、按 SKU 集合查询的模式。调用链保留已解析的 HTTP 和 gRPC 跳转，以及可确认的配置开关条件。
+
+一次最多输入 1000 项，每项 1 至 32 位数字。按供应商首次出现的顺序分组，保留前导零和组内重复项。每组展示分表依据、每项的 Redis Key 和查询条件。未核实表名时，推演以供应商映射存在为前提。
+
+- 默认对照缓存命中和未命中两条路径，展示整组未命中时的查询条件。
+- 在 App 的「假设命中」或 CLI 的 `-sku-hit` 中填写列表子集，其余项按未命中处理。例如上面的批量命令中，供应商 18 只查 `2180002`，供应商 19 全部命中，跳过查询。回写上限针对可回写的数据条数。
+- `-json` 的 `SKU[]` 每组包含 `Items` 和 `Paths`。原始静态路径保留在 `Steps`，缓存分支见 `HitSteps`、`MissSteps`。仅在识别到缓存读取及未命中集合的空判断时拆分路径。所有命中情况均为假设，即使开启实时配置也不会访问 Redis。
 
 私有实时配置可增加 `shards`，使用与 `gateway` 相同的只读命令格式。命令可引用 `{{app}}`、`{{namespace}}`、`{{prefix}}`，返回包含 `key`、`value` 的数组，其中分表值是 JSON 字符串。Redis 前缀沿用应用当前发布。仅在可读记录的供应商 ID 和表字段匹配时展示物理表。脱敏或缺失时，源码注释里的示例仅作为待核实候选，冲突时不选表。
 

@@ -15,6 +15,7 @@ import (
 // Rules are discovered only for a reachable dynamic model call. Never run
 // workspace code, or import a different version of a helper on a cache miss.
 type skuRule struct {
+	cacheMethod, writeMethod                       string
 	module, namespace, prefix, idField, tableField string
 	keyItem, fallback, sep1, sep2                  string
 	width, bits, offset, ttl, limit                int
@@ -251,6 +252,7 @@ func (s *skuRule) redis(b *flowBuilder, id int) {
 			if !ok || len(ret.Results) != 1 || ident(ret.Results[0]) != ident(read.Lhs[0]) {
 				continue
 			}
+
 			s.keyItem, s.fallback, s.sep1, s.sep2 = lit(index.Index), lit(fallback.Rhs[0]), lit(parts[1]), lit(parts[3])
 			s.evidence = append(s.evidence, m.decl.Name.Name+" → "+helper.decl.Name.Name)
 		}
@@ -382,8 +384,11 @@ func (b *flowBuilder) skuRules() {
 				continue
 			}
 			child := b.methods[edge.To]
-			if strings.Contains(child.src.text(child.decl.Body), "MGet") {
+			if strings.Contains(child.src.text(child.decl.Body), "MGet") && cacheMissGuard(m, edge.pos, site.pos) {
 				s.redis(b, edge.To)
+				if s.keyItem != "" {
+					s.cacheMethod = child.decl.Name.Name
+				}
 			}
 			if !strings.Contains(strings.ToLower(child.src.text(child.decl.Body)), "sku") {
 				continue
@@ -455,6 +460,7 @@ func (b *flowBuilder) skuRules() {
 				if ok && strings.HasPrefix(strings.ToUpper(shortName(call.Fun)), "MSET") && len(call.Args) == 3 && ident(call.Args[1]) == ident(size.Args[0]) {
 					s.limit, _ = skuInt(cmp.Y)
 					s.ttl, _ = skuInt(call.Args[2])
+					s.writeMethod = shortName(call.Fun)
 				}
 				return true
 			})
@@ -535,4 +541,93 @@ func (s *skuRule) mapping(cfg *redisConfigs, f *source, group, table string) {
 			}
 		}
 	}
+}
+
+// Only split paths when the cache helper's second result controls an
+// early exit before this specific database call in the same block.
+func cacheMissGuard(m *method, read, query token.Pos) bool {
+	var misses string
+	found := false
+	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+		if n == nil || found || n.Pos() > read || n.End() < query {
+			return false
+		}
+		block, ok := n.(*ast.BlockStmt)
+		if !ok {
+			return true
+		}
+		misses = ""
+		for _, st := range block.List {
+			if st.End() >= query {
+				break
+			}
+			if a, ok := st.(*ast.AssignStmt); ok {
+				if len(a.Rhs) == 1 && len(a.Lhs) == 2 {
+					if c, ok := a.Rhs[0].(*ast.CallExpr); ok && c.Lparen == read {
+						misses = ident(a.Lhs[1])
+						continue
+					}
+				}
+				for _, x := range a.Lhs {
+					if ident(x) == misses {
+						misses = ""
+					}
+				}
+			}
+			guard, ok := st.(*ast.IfStmt)
+			if !ok || misses == "" || misses == "_" || guard.Init != nil || guard.Else != nil || len(guard.Body.List) == 0 {
+				continue
+			}
+			cmp, ok := guard.Cond.(*ast.BinaryExpr)
+			if !ok || (cmp.Op != token.LEQ && cmp.Op != token.EQL) || m.src.text(cmp.Y) != "0" {
+				continue
+			}
+			size, ok := cmp.X.(*ast.CallExpr)
+			if !ok || ident(size.Fun) != "len" || len(size.Args) != 1 || ident(size.Args[0]) != misses {
+				continue
+			}
+			switch end := guard.Body.List[len(guard.Body.List)-1].(type) {
+			case *ast.BranchStmt:
+				found = end.Tok == token.CONTINUE
+			case *ast.ReturnStmt:
+				found = true
+			}
+			if found {
+				break
+			}
+		}
+		return !found
+	})
+	if !found {
+		return false
+	}
+	// A guard on an unrelated collection must not shrink this query.
+	found = false
+	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+		if n == nil || n.Pos() > query || n.End() < query {
+			return false
+		}
+		c, ok := n.(*ast.CallExpr)
+		if !ok || c.Lparen != query {
+			return true
+		}
+		for _, arg := range c.Args {
+			if ident(arg) == misses {
+				found = true
+				break
+			}
+			_, expr := (redisScope{m: m}).resolve(arg)
+			if expr == nil || expr.Pos() <= read {
+				continue
+			}
+			ast.Inspect(expr, func(x ast.Node) bool {
+				if id, ok := x.(*ast.Ident); ok && id.Name == misses {
+					found = true
+				}
+				return !found
+			})
+		}
+		return false
+	})
+	return found
 }

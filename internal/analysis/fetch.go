@@ -138,9 +138,9 @@ func fetchVersion(ctx context.Context, key string) (string, error) {
 }
 
 func Trace(paths []string, o TraceOptions) (CallGraph, error) {
-	if o.SKU != "" {
-		if !skuDigits.MatchString(o.SKU) {
-			return CallGraph{}, errors.New("SKU 需为 1 至 32 位数字")
+	if o.SKU != "" || o.SKUHit != "" {
+		if _, _, err := skuInputs(o); err != nil {
+			return CallGraph{}, err
 		}
 		o.Logic = true
 	} else if o.SKUConfig != "" {

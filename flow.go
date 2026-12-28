@@ -158,9 +158,11 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 <h2>{{title .Entry}}</h2>{{if .Overview}}服务总览 · 紫色实线表示调用，绿色虚线表示返回 · 网关记录按路径汇总，处理函数由源码推断{{else}}业务流程 · {{len .Nodes}} 个阶段 · 点击阶段展开判断和处理步骤{{end}}{{if .Partial}} · 部分流程未解析{{end}}
 {{range sku}}<article><b>SKU {{.SKU}} · 供应商 {{.SupplierID}}</b> {{.Formula}}<p>{{.Module}} · {{.Namespace}} {{.ConfigPrefix}}</p>
 {{if .Table}}物理表 {{.Table}} · {{.TableSource}}{{end}} {{.Issue}} {{if .Candidate}}源码示例候选 {{.Candidate}}（待核实）{{end}}
-{{if .RedisKey}}<p>Redis MGET · {{.RedisKey}} · {{.RedisSource}}</p>{{end}}
-{{if .Filter}}缓存未命中时查询 · {{.Filter}}{{end}} {{if .TTL}} · 最多 {{.Limit}} 项回写，过期参数 {{.TTL}}{{end}}
-{{range .Paths}}<details><summary>调用路径 · {{.Guard}}</summary>{{range .Steps}}<div>{{.}}</div>{{end}}</details>{{end}}</article>{{end}}
+{{if .SupplierID}}<p>{{.Scenario}} · {{.RedisSource}}</p>
+{{range .Items}}<div>{{.SKU}} → {{if .RedisKey}}{{.RedisKey}}{{else}}Key 未确认{{end}}</div>{{end}}
+{{if .Hits}}<p>假设命中 {{range .Hits}}{{.}} {{end}} · 跳过数据库</p>{{end}}
+{{if .Filter}}查询条件 · {{.Filter}} {{if .TTL}} · 回写上限 {{.Limit}} 项，过期参数 {{.TTL}}{{end}}{{end}}{{end}}
+{{range .Paths}}{{$guard := .Guard}}{{range .Branches}}<details><summary>{{.Label}} · {{$guard}}</summary>{{range .Steps}}<div>{{.}}</div>{{end}}</details>{{end}}{{end}}</article>{{end}}
 {{with live}}<details><summary>HTTP 路由 · {{len .Requests}} 个调用位置 · {{.Paths}} 条网关查询路径</summary>
 {{if .GatewayWarning}}<p>{{.GatewayWarning}}</p>{{end}}
 {{range .Requests}}<p><b>{{.Method}} {{.Host}}{{.Path}}</b> · {{.Status}} {{.Service}} {{.Gateway}}{{if .Hits}} 近 {{.Hours}} 小时 {{.Hits}} 次{{end}}<br>{{.Module}} {{.Config}} · {{.Site.Path}} L{{.Site.Line}}</p>{{with .Implementation}}<p>{{.Note}}</p>{{with .Route.Upstream}}<p>{{.Address}} → {{.Namespace}}/{{.Service}} · {{.Workload}} · {{.Module}}@{{.Revision}} {{.Issue}}</p>{{end}}
@@ -208,17 +210,30 @@ func (f flowFormat) output(w io.Writer, g analysis.CallGraph, flow, jsonMode boo
 			if s.Candidate != "" {
 				fmt.Fprintln(w, "  源码示例候选（非生产确认）·", s.Candidate)
 			}
-			if s.RedisKey != "" {
-				fmt.Fprintln(w, "  Redis MGET ·", s.RedisKey, "·", s.RedisSource)
+			if s.SupplierID == "" {
+				continue
+			}
+			fmt.Fprintln(w, "  "+s.Scenario(), "·", s.RedisSource)
+			for _, item := range s.Items {
+				key := item.RedisKey
+				if key == "" {
+					key = "Key 未确认"
+				}
+				fmt.Fprintln(w, "  ", item.SKU, "→", key)
+			}
+			if len(s.Hits) > 0 {
+				fmt.Fprintln(w, "  假设命中 ·", strings.Join(s.Hits, ", "), "· 跳过数据库")
 			}
 			if s.Filter != "" {
-				fmt.Fprintln(w, "  缓存未命中时查询 ·", s.Filter)
-			}
-			if s.TTL > 0 {
-				fmt.Fprintf(w, "  批量回写上限 %d 项 · 过期参数 %d\n", s.Limit, s.TTL)
+				fmt.Fprintln(w, "  查询条件 ·", s.Filter)
+				if s.TTL > 0 {
+					fmt.Fprintf(w, "  回写上限 %d 项 · 过期参数 %d\n", s.Limit, s.TTL)
+				}
 			}
 			for _, p := range s.Paths {
-				fmt.Fprintln(w, "  调用链 ·", p.Guard, strings.Join(p.Steps, " → "))
+				for _, branch := range p.Branches() {
+					fmt.Fprintln(w, "  "+branch.Label, "·", p.Guard, strings.Join(branch.Steps, " → "))
+				}
 			}
 		}
 	}

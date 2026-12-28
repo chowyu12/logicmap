@@ -161,6 +161,7 @@ async fn trace_calls(
 #[tauri::command]
 async fn trace_api(
     sku: Option<String>,
+    sku_hit: Option<String>,
     sku_config: Option<String>,
     fetch_deps: Option<bool>,
     http_config: Option<String>,
@@ -181,6 +182,8 @@ async fn trace_api(
             "trace",
             "-sku",
             sku.as_deref().unwrap_or(""),
+            "-sku-hit",
+            sku_hit.as_deref().unwrap_or(""),
             "-sku-config",
             sku_config.as_deref().unwrap_or(""),
             "-json",

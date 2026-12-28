@@ -716,26 +716,36 @@ function skuDialog(g, entry) {
   dialog.innerHTML = `<form method="dialog"><strong>SKU 分表追踪</strong><button>关闭</button></form>
     <div>${esc(g.API.Method)} ${esc(g.API.Path)}</div>
     <form class="skuSearch">
-      <input aria-label="SKU" inputmode="numeric" required pattern="[0-9]{1,32}" maxlength="32" placeholder="输入数字 SKU" value="${esc(entry.sku || "")}">
+      <label class="skuBatch">SKU 列表<textarea aria-label="SKU" required rows="2" placeholder="粘贴数字 SKU，用逗号、空格或换行分隔，最多 1000 项">${esc(entry.sku || "")}</textarea></label>
+      <label class="skuBatch">假设命中（可选）<textarea aria-label="假设命中" rows="2" placeholder="填入命中项，其余回源。留空对照两条路径">${esc(entry.skuHit || "")}</textarea></label>
+      <output role="alert"></output>
       <label><input type="checkbox" ${live ? "checked" : ""}> 实时配置</label>
       <button type="button" class="file"></button>
       <button type="submit" class="primary">解析 SKU</button>
     </form>
-    <small class="skuHint">只读解析，不调用业务接口或查询 Redis、数据库。可选择本地 Apollo 配置补充分表信息。</small>
+    <small class="skuHint">静态推演，不访问 Redis 或数据库。分表配置未确认时，路径以供应商配置存在为前提。</small>
     ${g.Live?.GatewayWarning ? `<p>${esc(g.Live.GatewayWarning)}</p>` : ""}
     ${(g.SKU || []).map(s => `<article>
-      ${s.SupplierID ? `<b>供应商 ID　${esc(s.SupplierID)}</b>　${esc(s.Formula)}<br><small>${esc(s.Module)} · ${esc(s.Namespace)} / ${esc(s.ConfigPrefix)}*</small>` : ""}
+      ${s.SupplierID ? `<b>供应商 ID　${esc(s.SupplierID)}</b> · ${s.Items.length} 项　${esc(s.Formula)}<br><small>${esc(s.Module)} · ${esc(s.Namespace)} / ${esc(s.ConfigPrefix)}*</small>` : esc(s.SKU)}
       ${s.Issue ? `<p>${esc(s.Issue)}</p>` : ""}
       ${s.Candidate ? `<div>源码示例候选　${esc(s.Candidate)}（待核实）</div>` : ""}
       ${s.Table ? `<div>物理表　<b>${esc(s.Table)}</b> · ${esc(s.TableSource)}</div>` : ""}
-      ${s.Filter ? `<section class="upstreamReport">
-        <b>1　读取 Redis</b><div>${s.RedisKey ? "MGET " + esc(s.RedisKey) : "Key 未确认"}</div><small>${esc(s.RedisSource)}</small>
-        <br><b>2　缓存未命中时查询</b><div>${esc(s.Filter)}</div>
-        ${s.TTL ? `<b>3　回写缓存</b><div>批量上限 ${s.Limit} 项 · 过期参数 ${s.TTL}</div>` : ""}
+      ${s.SupplierID ? `<section class="upstreamReport">
+        <b>${s.CacheBranch ? "Redis MGET" : "缓存分支未确认"}${s.Simulated ? " · 模拟命中 " + (s.Hits?.length || 0) + " 项，未命中 " + (s.Misses?.length || 0) + " 项" : ""}</b>
+        <small>${esc(s.RedisSource)}</small>
+        <div class="skuKeys">${s.Items.map(x => `<div>${s.Simulated ? (s.Hits?.includes(x.SKU) ? "命中　" : "未命中　") : ""}${esc(x.SKU)} → ${esc(x.RedisKey || "Key 未确认")}</div>`).join("")}</div>
+        ${s.CacheBranch && (!s.Simulated || s.Hits?.length) ? '<div class="skuHit">命中 → 合并结果，跳过数据库</div>' : ""}
+        ${s.Filter ? `<div class="skuMiss">${s.CacheBranch ? (s.Simulated ? "未命中" : "假设整组未命中") + " → " : ""}${esc(s.Table || "物理表待核实")} · ${esc(s.Filter)}</div>
+        ${s.TTL ? `<small>查到数据后按条件回写 · 上限 ${s.Limit} 项 · 过期参数 ${s.TTL}</small>` : ""}` : ""}
       </section>` : ""}
-      ${(s.Paths || []).map((p,i) => `<details ${i===0 ? "open" : ""}><summary>调用链 ${i+1} · ${esc(p.Steps.filter(x => /^(POST|GET|PUT|DELETE|PATCH) /.test(x)).at(-1) || "")}${p.Guard ? " · 有配置条件" : ""}</summary>
-        ${p.Guard ? `<p>${esc(p.Guard)}</p>` : ""}
-        <ol>${p.Steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></details>`).join("")}
+      ${(s.Paths || []).map(p => {
+        const branches = p.HitSteps || p.MissSteps
+          ? [["缓存命中", p.HitSteps], ["缓存未命中", p.MissSteps]]
+          : [["查询", p.Steps]];
+        return branches.filter(([, steps]) => steps?.length).map(([label, steps]) => `<details>
+          <summary>${label}调用链 · ${steps.length} 步${p.Guard ? " · " + esc(p.Guard) : ""}</summary>
+          <ol>${steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></details>`).join("");
+      }).join("")}
       ${s.Evidence?.length ? `<details><summary>源码依据</summary>${s.Evidence.map(x=>`<div>${esc(x)}</div>`).join("")}</details>` : ""}
     </article>`).join("")}`;
   const pick = dialog.querySelector(".file");
@@ -750,12 +760,24 @@ function skuDialog(g, entry) {
   };
   dialog.querySelector(".skuSearch").onsubmit = (e) => {
     e.preventDefault();
-    const sku = dialog.querySelector('[aria-label="SKU"]').value;
+    const [codes, hits] = Array.from(dialog.querySelectorAll("textarea"), field =>
+      field.value.split(/[,，、;；\s]+/).filter(Boolean));
+    const error = dialog.querySelector("output");
+    if (!codes.length || Math.max(codes.length, hits.length) > 1000 ||
+        [...codes, ...hits].some(x => !/^[0-9]{1,32}$/.test(x))) {
+      error.textContent = "请输入 1 至 1000 项，每项为 1 至 32 位数字";
+      return;
+    }
+    if (hits.some(x => !codes.includes(x))) {
+      error.textContent = "假设命中的 SKU 必须在输入列表中";
+      return;
+    }
+    const sku = codes.join(","), skuHit = hits.join(",");
     live = dialog.querySelector('[type=checkbox]').checked;
     if (live) routeFile = "";
     traces.clear();
     dialog.close();
-    openTrace({ ...entry, sku, skuConfig: file });
+    openTrace({ ...entry, sku, skuHit, skuConfig: file });
   };
   dialog.addEventListener("close", () => dialog.remove(), {once:true});
   layer.append(dialog);

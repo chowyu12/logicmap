@@ -13,6 +13,7 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	SKUStatus                 string `json:",omitempty"`
 	shardField                string
 	sku                       *skuRule
 	Engine                    string   `json:",omitempty"`
@@ -67,6 +68,9 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 	return out
 }
 func (q *DatabaseQuery) summary() string {
+	if q.SKUStatus != "" {
+		return q.SKUStatus
+	}
 	action := "查询"
 	if q.Operation != "" {
 		action = q.Operation

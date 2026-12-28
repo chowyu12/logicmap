@@ -366,9 +366,16 @@ body:has(#trace:not(:empty)) #project {
 .upstreamReport details { margin-top: 6px; padding: 5px 9px; border-radius: 6px; background: white; font-size: 13px; }
 .upstreamReport summary { cursor: pointer; color: #2354c5; }
 #trace .skuDialog .skuSearch { position: static; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.skuSearch input[inputmode] { flex: 1; min-width: 180px; padding: 9px; border: 1px solid #c3d3ec; border-radius: 7px; }
 .skuSearch label { white-space: nowrap; }
 .skuDialog summary { color: #2354c5; cursor: pointer; padding-top: 9px; }
 .skuDialog ol { border-left: 2px solid #d5e0ff; margin-left: 6px; }
 .skuDialog .upstreamReport b { display: inline-block; margin-top: 6px; }
 .skuDialog .upstreamReport div { font-family: monospace; }
+.skuBatch { flex: 1 1 280px; font-weight: 600; }
+.skuBatch textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 5px; padding: 9px; border: 1px solid #c3d3ec; border-radius: 7px; resize: vertical; font: 13px/1.6 monospace; }
+.skuSearch output:not(:empty) { color: #a95509; }
+.skuSearch output { flex-basis: 100%; }
+.skuKeys { max-height: 150px; overflow: auto; padding: 5px 0; }
+.skuHit, .skuMiss { border-left: 3px solid; padding: 4px 9px; margin: 4px 0; }
+.skuHit { color: #067554; background: #ecfaf5; }
+.skuMiss { color: #924505; background: #fff6e9; }

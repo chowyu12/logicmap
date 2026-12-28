@@ -15,19 +15,19 @@ import (
 )
 
 type TraceOptions struct {
-	SKU, SKUConfig    string
-	upstream          bool
-	LiveProfile       string
-	live              *liveRun
-	HTTPConfig        string
-	routes            *routeSnapshot
-	FetchDeps         bool
-	Logic             bool
-	CacheSource       bool
-	HTTPMethod, URL   string
-	Repo              int
-	Func, File        string
-	Root, Line, Depth int
+	SKU, SKUHit, SKUConfig string
+	upstream               bool
+	LiveProfile            string
+	live                   *liveRun
+	HTTPConfig             string
+	routes                 *routeSnapshot
+	FetchDeps              bool
+	Logic                  bool
+	CacheSource            bool
+	HTTPMethod, URL        string
+	Repo                   int
+	Func, File             string
+	Root, Line, Depth      int
 }
 type Location struct {
 	Root, Repo int
