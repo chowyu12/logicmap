@@ -306,6 +306,31 @@ logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile def
 
 多个来源可用 `{"sources":[...]}` 包装。Apollo 方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
 
+#### 核对 Apollo 配置来源
+
+在「分表定位」选择只读 Apollo，留空分表值就能检查来源。CLI 使用 `logicmap api trace POST /orders -db -shard-profile default ./workspace`。JSON 输出的 `Database.ShardDiagnostics` 会列出本地应用标识来源、集群、命名空间属性、匹配数量和本地映射情况。未指定配置时仍默认离线。
+
+可在已有私有 profile 中为 `shards` 补充以下可选字段。数据源命令仅来自用户私有配置。示例中的程序路径需替换为已授权的只读适配器。
+
+```json
+{
+  "shardCluster": "default",
+  "publicValuesHidden": true,
+  "shardNamespaces": {
+    "command": ["/opt/bin/list-namespaces", "{{app}}", "{{env}}", "{{cluster}}"],
+    "rows": "data.list"
+  },
+  "shardUsage": {
+    "command": ["/opt/bin/lookup-keys", "{{env}}", "{{prefix}}"],
+    "rows": "data.list"
+  }
+}
+```
+
+- `shardNamespaces` 返回含 `name`、`is_public` 的记录。仅在适配器明确隐藏公共配置值时启用 `publicValuesHidden`，此时公共配置值不参与选表。
+- `shardUsage` 按键前缀查询来源。只统计 `env`、`cluster`、`namespace` 和前缀一致的 `app_id` 与去重 `key`，忽略返回值。其他应用有同名键只能说明可能的来源，无法证明业务应用实际继承的配置。
+- 模块内配置文件的 `app_id` 或 `appId`、环境、集群、命名空间都一致时，分表映射可作为本地候选。有冲突时不会自动选表。分组输入留在本机。
+
 ### 在自己的项目中追踪
 
 在桌面端打开网关和下游服务所在目录，搜索 HTTP 方法和路径，在 API 详情中点击「追踪调用链」。也可以从「函数」选择入口。中间面板提供四个视图。

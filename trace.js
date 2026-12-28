@@ -138,7 +138,7 @@ function databaseReport(db, reverse = true) {
    ${db.Instance ? `<p>数据库实例　${esc(db.Instance)}</p>` : ""}
    ${db.Shard ? `<section class="shardLookup" data-source="${esc(db.ShardSource)}" data-path="${esc(JSON.stringify(db.Path))}">
    <b>分表定位</b>
-   <p>输入进入查询分支的数字串，多个值用逗号分隔。</p>
+   <p>输入进入查询分支的数字串，多个值用逗号分隔。选择 Apollo 时可留空，仅核对配置来源。</p>
    <input aria-label="分表输入" maxlength="2000" placeholder="输入分表值">
    <select aria-label="分表配置来源">
    <option value="offline">仅按源码分组</option>
@@ -167,11 +167,11 @@ async function resolveShard(button, entry) {
   const panel = button.closest(".shardLookup");
   const result = panel.querySelector("output");
   const shardValues = panel.querySelector("input").value.trim().replaceAll("，", ",");
-  if (!/^\d{1,19}(?:\s*,\s*\d{1,19}){0,99}$/.test(shardValues)) {
+  const mode = panel.querySelector("select").value;
+  if ((mode !== "apollo" || shardValues) && !/^\d{1,19}(?:\s*,\s*\d{1,19}){0,99}$/.test(shardValues)) {
     result.textContent = "请输入 1–100 个数字串，每个不超过 19 位。";
     return;
   }
-  const mode = panel.querySelector("select").value;
   button.disabled = true;
   result.textContent = "";
   try {
@@ -187,7 +187,9 @@ async function resolveShard(button, entry) {
         JSON.stringify(n.Database.Path) === panel.dataset.path);
     if (!access) throw new Error("链路已变化，请刷新索引后重试。");
     const db = access.Database;
-    result.textContent = [...db.Rules.slice(db.Rules.findIndex(r => r.startsWith("源码依据 ·")) + 1),
+    const notes = db.ShardDiagnostics || [];
+    const start = notes.length ? db.Rules.indexOf(notes[0]) : db.Rules.findIndex(r => r.startsWith("源码依据 ·")) + 1;
+    result.textContent = [...db.Rules.slice(Math.max(0, start)),
       ...db.Filters, db.Order, db.Pagination].filter(Boolean).join("\n");
   } catch (error) {
     result.textContent = String(error);

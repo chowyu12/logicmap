@@ -37,14 +37,17 @@ type liveService struct {
 	Apollo                              liveQuery
 }
 type liveProfile struct {
-	Shards              *liveQuery
-	Upstreams           *liveQuery
-	Discovery           *discoveryRules
-	GatewayFallback     *liveQuery
-	Environment         string
-	Kubernetes, Gateway liveQuery
-	Services            []liveService
-	Hours               int
+	ShardNamespaces, ShardUsage *liveQuery
+	ShardCluster                string
+	PublicValuesHidden          bool
+	Shards                      *liveQuery
+	Upstreams                   *liveQuery
+	Discovery                   *discoveryRules
+	GatewayFallback             *liveQuery
+	Environment                 string
+	Kubernetes, Gateway         liveQuery
+	Services                    []liveService
+	Hours                       int
 }
 type RequestEvidence struct {
 	Implementation                                      *HTTPResolution `json:",omitempty"`
@@ -116,6 +119,9 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 func (q liveQuery) read(ctx context.Context, rows any, vars ...string) error {
+	return q.readScoped(ctx, rows, nil, vars...)
+}
+func (q liveQuery) readScoped(ctx context.Context, rows any, scope *shardScope, vars ...string) error {
 	if len(q.Command) == 0 || !filepath.IsAbs(q.Command[0]) {
 		return errors.New("数据源命令必须使用绝对路径")
 	}
@@ -140,6 +146,11 @@ func (q liveQuery) read(ctx context.Context, rows any, vars ...string) error {
 			var obj map[string]json.RawMessage
 			if json.Unmarshal(data, &obj) != nil || obj[key] == nil {
 				return errors.New("未找到配置的结果字段")
+			}
+			if scope != nil && bytes.HasPrefix(bytes.TrimSpace(obj[key]), []byte("[")) {
+				if err := scope.check(obj); err != nil {
+					return err
+				}
 			}
 			data = obj[key]
 		}

@@ -23,6 +23,7 @@ type ConfigRef struct {
 	Item, Namespace, Environment, Source, Status string
 }
 type configDoc struct {
+	app, cluster                   string
 	switches                       map[string]string
 	module, namespace, env, source string
 	values                         map[string]string
@@ -173,11 +174,14 @@ func decodeConfig(r io.Reader, label, ext string) ([]configDoc, error) {
 				doc.namespace, _ = obj["namespaceName"].(string)
 			}
 			if app, ok := obj["app_id"].(string); ok {
+				doc.app = app
 				doc.source += " · " + app
 			} else if app, ok := obj["appId"].(string); ok {
+				doc.app = app
 				doc.source += " · " + app
 			}
 			if cluster, ok := obj["cluster"].(string); ok {
+				doc.cluster = cluster
 				doc.source += " · " + cluster
 			}
 		}

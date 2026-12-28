@@ -13,8 +13,9 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
-	ShardSource               string `json:",omitempty"`
-	Shard                     bool   `json:",omitempty"`
+	ShardDiagnostics          []string `json:",omitempty"`
+	ShardSource               string   `json:",omitempty"`
+	Shard                     bool     `json:",omitempty"`
 	shard                     *shardRule
 	Alternatives              bool     `json:",omitempty"`
 	Instance                  string   `json:",omitempty"`

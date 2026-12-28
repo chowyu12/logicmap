@@ -2,7 +2,7 @@ package analysis
 
 import (
 	"bytes"
-	"context"
+
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -512,7 +512,7 @@ type shardLookup struct {
 	docs    []configDoc
 	profile liveProfile
 	values  []string
-	cache   map[string][]shardRow
+	cache   map[shardScope]shardResult
 }
 type shardRow struct{ Key, Value string }
 
@@ -523,14 +523,16 @@ func (o *TraceOptions) initShards() error {
 	if o.ShardValues == "" && o.ShardProfile == "" && o.ShardConfig == "" {
 		return nil
 	}
-	l := &shardLookup{cache: map[string][]shardRow{}}
-	for _, code := range strings.Split(o.ShardValues, ",") {
-		code = strings.TrimSpace(code)
-		if !shardNumber.MatchString(code) || len(l.values) >= 100 {
-			return fmt.Errorf("分表输入需要 1–100 个用逗号分隔的数字串，每个最多 19 位")
-		}
-		if !slices.Contains(l.values, code) {
-			l.values = append(l.values, code)
+	l := &shardLookup{cache: map[shardScope]shardResult{}}
+	if o.ShardValues != "" || o.ShardProfile == "" {
+		for _, code := range strings.Split(o.ShardValues, ",") {
+			code = strings.TrimSpace(code)
+			if !shardNumber.MatchString(code) || len(l.values) >= 100 {
+				return fmt.Errorf("分表输入需要 1–100 个用逗号分隔的数字串，每个最多 19 位")
+			}
+			if !slices.Contains(l.values, code) {
+				l.values = append(l.values, code)
+			}
 		}
 	}
 	if o.ShardConfig != "" {
@@ -557,39 +559,6 @@ func (o *TraceOptions) initShards() error {
 	o.Logic = true
 	return nil
 }
-func (l *shardLookup) rows(s *shardRule, cfg *redisConfigs, f *source) ([]shardRow, string) {
-	if len(l.docs) > 0 {
-		var rows []shardRow
-		for _, doc := range l.docs {
-			if doc.namespace != s.namespace || doc.module == "" || doc.module != cfg.scope(f).module.Name {
-				continue
-			}
-			for k, v := range doc.values {
-				rows = append(rows, shardRow{k, v})
-			}
-		}
-		return rows, "本地映射 · " + s.namespace
-	}
-	p := l.profile
-	if p.Shards == nil {
-		return nil, "未读取配置"
-	}
-	app, _ := appIdentity(cfg.files(f), p.Discovery.AppKeys, p.Environment)
-	if !serviceToken.MatchString(app) || !serviceToken.MatchString(s.namespace) || !baseKeyName.MatchString(s.prefix) {
-		return nil, "未确认应用或配置来源"
-	}
-	k := app + "/" + s.namespace + "/" + s.prefix
-	if rows, ok := l.cache[k]; ok {
-		return rows, "Apollo · " + p.Environment + " · " + app
-	}
-	var rows []shardRow
-	if err := p.Shards.read(context.Background(), &rows, "{{app}}", app, "{{namespace}}", s.namespace, "{{prefix}}", s.prefix); err != nil {
-		return nil, "Apollo 读取失败"
-	}
-	l.cache[k] = rows
-	return rows, "Apollo · " + p.Environment + " · " + app
-}
-
 func (s *shardRule) table(rows []shardRow, id string) string {
 	name := ""
 	for _, row := range rows {
@@ -663,31 +632,27 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 		}
 		groups[key] = append(groups[key], v)
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(l.values) > 0 {
 		q.Tables = []string{"无可路由的输入"}
 		return
 	}
-	rows, source := l.rows(s, b.resolver.http.config, b.methods[id].src)
-	if len(l.docs) > 0 || strings.HasPrefix(source, "Apollo ·") {
-		matched, valid := 0, 0
-		for _, row := range rows {
-			if strings.HasPrefix(row.Key, s.prefix) {
-				matched++
-				if strings.HasPrefix(strings.TrimSpace(row.Value), "{") && json.Valid([]byte(row.Value)) {
-					valid++
-				}
-			}
-		}
-		if matched == 0 {
-			source += " · 无匹配配置项"
-		} else if valid == 0 {
-			source += " · 配置值已脱敏或格式不可解析"
-		}
+	found := l.resolve(s, b.resolver.http.config, b.methods[id].src)
+	q.ShardDiagnostics = found.notes
+	q.Rules = append(q.Rules, found.notes...)
+	if len(ids) == 0 {
+		return
 	}
-	q.Rules = append(q.Rules, source+" · 输入按进入数据库分支计算，未验证缓存命中或实际执行")
+	q.Rules = append(q.Rules, "输入按进入数据库分支计算，未验证缓存命中或实际执行")
 	var tables []string
 	for _, key := range ids {
-		name := s.table(rows, key)
+		name := s.table(found.rows, key)
+		local := s.table(found.local, key)
+		if name == "" && local != "" {
+			name = "本地候选 · " + local
+			q.Rules = append(q.Rules, s.idField+"="+key+" 使用本地候选，未核实线上映射")
+		} else if local != "" && name != local {
+			name = "本地与远端配置冲突"
+		}
 		if name == "" {
 			name = "物理表未确认"
 		}
