@@ -92,6 +92,15 @@ func (s sqlScope) value(e ast.Expr, depth int) string {
 		if s.recv != "" && ident(v.X) == s.recv {
 			return s.fieldsByName[v.Sel.Name]
 		}
+	case *ast.SliceExpr:
+		// Generated UPDATE builders remove the trailing comma before Exec.
+		if h, ok := v.High.(*ast.BinaryExpr); ok && v.Low == nil && h.Op == token.SUB {
+			size, ok := h.X.(*ast.CallExpr)
+			one, litOK := h.Y.(*ast.BasicLit)
+			if ok && litOK && one.Value == "1" && ident(size.Fun) == "len" && len(size.Args) == 1 && ident(v.X) != "" && ident(v.X) == ident(size.Args[0]) {
+				return strings.TrimSuffix(next(v.X), ",")
+			}
+		}
 	case *ast.BinaryExpr:
 		if v.Op == token.ADD {
 			return next(v.X) + next(v.Y)

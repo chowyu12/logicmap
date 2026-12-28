@@ -108,3 +108,115 @@ func TestInfraThreading(t *testing.T) {
 		}
 	}
 }
+
+func TestInfraTraceStorageAndClientBoundary(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GOMODCACHE", t.TempDir())
+	writeFixture(t, root, map[string]string{
+		"go.mod": "module example.org/shop\nrequire example.org/ledger v1.2.3\n",
+		"shop.go": `package shop
+ import (
+  db "example.org/infra/utils/db"
+  kv "example.org/infra/utils/redis"
+  rpc "example.org/infra/utils/grpc"
+  api "example.org/ledger"
+  "fmt"
+ )
+ type Store struct{table string}
+ func NewMain(c Client)*Store{return &Store{table:"orders"}}
+ func NewArchive(c Client)*Store{return &Store{table:"orders_archive"}}
+ func(m *Store) List(){conn.Select(ctx,&out,fmt.Sprintf("SELECT id FROM %s",m.table))}
+ type ServiceContext struct{Current,Archive *Store; Cache Client; Reader api.LedgerClient; DB Client}
+ func NewServiceContext()*ServiceContext{
+  return &ServiceContext{
+   Current:NewMain(db.GetDBMap()["read"]),
+   Archive:NewArchive(db.GetDBMap()["read"]),
+   DB:db.GetDBMap()["read"],
+   Cache:kv.GetRedisMap()["cache"],
+   Reader:api.NewLedgerClient(rpc.GetGRPCMap()["ledger"]),
+  }
+ }
+ func buildSQL()(string,Args,error){return fmt.Sprintf("SELECT id FROM %s","shipments"),args,nil}
+ func Entry(s *ServiceContext){
+  query,args,err:=buildSQL()
+  s.DB.Select(ctx,&out,query,args...)
+  s.Reader.Load(ctx,&api.Filter{})
+  s.Cache.Eval(ctx,"secret-script",[]string{"key"},args)
+  reader:=s.Current
+  if in.History{reader=s.Archive}
+  reader.List()
+  if in.History || skip {return}
+  reader.List()
+  JoinQueryList(ctx,s.DB,JoinSelectFromWhere{BaseTable:"products",Joins:[]Join{{Table:"brands"}}})
+ }
+ func JoinQueryList(ctx Context,conn Client,p JoinSelectFromWhere){q:=p.BaseTable;for _,j:=range p.Joins{q+=j.Table};conn.Select(ctx,&out,q)}
+ `})
+	g, err := Trace([]string{root}, TraceOptions{Func: "Entry", Root: -1, Repo: -1, Depth: 10, Logic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.MissingModules) != 1 || g.MissingModules[0] != "example.org/ledger@v1.2.3" {
+		t.Errorf("missing modules %v", g.MissingModules)
+	}
+	var eval, choices, main, joins, helper bool
+	for _, n := range g.Flow.Nodes {
+		if r := n.Resource; r != nil {
+			eval = r.Operation == "EVAL" && r.Key == "key" && r.Instance == "cache"
+		}
+		if q := n.Database; q != nil {
+			if q.Instance != "read" {
+				t.Errorf("instance %s", q.Instance)
+			}
+			switch strings.Join(q.Tables, ",") {
+			case "shipments":
+				helper = true
+			case "orders,orders_archive":
+				choices = q.Alternatives && strings.Contains(strings.Join(q.Rules, " "), "in.History")
+			case "orders":
+				main = !q.Alternatives
+			case "products,brands":
+				joins = !q.Alternatives
+			}
+		}
+	}
+	if !helper {
+		t.Error("missing table from SQL helper")
+	}
+	if !eval || !choices || !main || !joins {
+		t.Fatalf("eval=%v choices=%v main=%v joins=%v", eval, choices, main, joins)
+	}
+}
+
+func TestInfraRedisWrapperUsesRealOperation(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{
+		"go.mod": "module example.org/cache",
+		"cache.go": `package cache
+ import kv "example.org/infra/utils/v2/redis"
+ type Stamp struct{c kv.Client}
+ func NewStamp(c kv.Client)*Stamp{return &Stamp{c:c}}
+ func(s *Stamp)Get(ctx Context,k string){s.c.Eval(ctx,script,[]string{"stamp:"+k},nil)}
+ func(s *Stamp)Set(ctx Context,k string){s.c.Incr(ctx,"stamp:"+k)}
+ type ServiceContext struct{Stamp *Stamp}
+ func NewServiceContext()*ServiceContext{return &ServiceContext{Stamp:NewStamp(kv.GetRedisMap()["versions"])}}
+ func Entry(s *ServiceContext){
+ s.Stamp.Get(ctx,"order")
+ s.Stamp.Set(ctx,"order")
+ }`})
+	g, err := Trace([]string{root}, TraceOptions{Func: "Entry", Root: -1, Repo: -1, Depth: 10, Logic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := map[string]int{}
+	for _, n := range g.Flow.Nodes {
+		if r := n.Resource; r != nil {
+			if r.Instance != "versions" || r.Key != "stamp:order" {
+				t.Errorf("wrong binding %+v", r)
+			}
+			ops[r.Operation]++
+		}
+	}
+	if len(ops) != 2 || ops["EVAL"] != 1 || ops["INCR"] != 1 {
+		t.Fatal(ops)
+	}
+}

@@ -690,6 +690,7 @@ func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallG
 			graph.Edges = append(graph.Edges, e)
 		}, func(line int, name, reason string) { graph.Gaps = append(graph.Gaps, Gap{i, line, name, reason}) })
 	}
+	r.infraBindings(&graph, queue)
 	graph.missing(r)
 	if o.live != nil && o.live.profile.Discovery != nil && !nested {
 		if err := o.live.discover(&graph, queue, r.http.config); err != nil {
@@ -702,7 +703,6 @@ func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallG
 			return graph, nil
 		}
 	}
-	r.infraBindings(&graph, queue)
 	if o.Logic {
 		graph.overview()
 		graph.Flow = buildFlow(&graph, queue, r)

@@ -11,6 +11,9 @@ import (
 // InfraBinding records a reachable ServiceContext use and its wiring site.
 // Registry names are logical identifiers, never network destinations.
 type InfraBinding struct {
+	alternate                                infraValue
+	guard                                    string
+	constructor                              string
 	pos                                      token.Pos
 	Function                                 int
 	Module, Kind, Field, Instance, Operation string
@@ -19,8 +22,9 @@ type InfraBinding struct {
 }
 
 type infraValue struct {
-	kind, key string
-	init      Location
+	constructor string
+	kind, key   string
+	init        Location
 }
 
 type infraContext struct {
@@ -119,6 +123,9 @@ func (c *infraContext) values(scope redisScope, e ast.Expr, depth int) []infraVa
 				out = append(out, next(arg)...)
 			}
 			if len(v.Args) == 1 || len(out) == 1 {
+				for i := range out {
+					out[i].constructor = shortName(v.Fun)
+				}
 				return out
 			}
 		}
@@ -233,8 +240,8 @@ func (r *resolver) infraBindings(g *CallGraph, methods []*method) {
 			if !ok {
 				return
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
+			sel, ok := bare(call.Fun).(*ast.SelectorExpr)
+			if !ok && shortName(call.Fun) != "JoinQueryList" {
 				return
 			}
 			scope := infraScope(r, m)
@@ -278,14 +285,34 @@ func (r *resolver) infraBindings(g *CallGraph, methods []*method) {
 						if src.key == "" {
 							continue
 						}
-						dep := InfraBinding{pos: call.Lparen, Function: i, Module: cfg.scope(m.src).module.Name, Kind: src.kind, Field: v.Sel.Name, Instance: src.key, Operation: sel.Sel.Name, Use: m.src.loc(call, m.loc.Name), Init: src.init, Candidate: len(vs) > 1}
+						dep := InfraBinding{constructor: src.constructor, pos: call.Lparen, Function: i, Module: cfg.scope(m.src).module.Name, Kind: src.kind, Field: v.Sel.Name, Instance: src.key, Operation: shortName(call.Fun), Use: m.src.loc(call, m.loc.Name), Init: src.init, Candidate: len(vs) > 1}
+						if dep.Kind == "数据库" && depth == 1 {
+							flag, other := modelSwitch(m, call, dep.Field)
+							if alt := byPkg[u][other]; flag != "" && len(alt) == 1 && alt[0].kind == dep.Kind {
+								dep.guard = flag
+								dep.alternate = alt[0]
+							}
+						}
+						// An unambiguous generated client bound to the gRPC registry
+						// is stronger evidence than a request type naming convention.
+						if sel != nil && src.kind == "gRPC" && !dep.Candidate && depth == 0 && r.boundaries != nil {
+							if typ, key := r.externalField(m.src, sel.X, vars); typ != "" && key != "" {
+								r.boundaries[call] = &ClientBoundary{Module: key, Receiver: typ, Method: sel.Sel.Name}
+								r.unresolved[m] = true
+							}
+						}
 						if !slices.Contains(g.Framework, dep) {
 							g.Framework = append(g.Framework, dep)
 						}
 					}
 				}
 			}
-			bind(sel.X, 0, "")
+			if sel != nil {
+				bind(sel.X, 0, "")
+			}
+			if shortName(call.Fun) == "JoinQueryList" && len(call.Args) == 3 {
+				bind(call.Args[1], 1, "")
+			}
 		})
 	}
 }
@@ -346,4 +373,100 @@ func infraTask(m *method, c *ast.CallExpr) (*ast.FuncLit, string) {
 		}
 	}
 	return nil, ""
+}
+
+// Detect a local model switched by a simple request flag. Only a dominating
+// return on that same flag (or an OR containing it) excludes the alternative.
+func modelSwitch(m *method, call *ast.CallExpr, field string) (string, string) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return "", ""
+	}
+	alias, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return "", ""
+	}
+	var owner, flag, other string
+	var implies func(ast.Expr) bool
+	implies = func(e ast.Expr) bool {
+		if x, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && x.Op == token.LOR {
+			return implies(x.X) || implies(x.Y)
+		}
+		return m.src.text(ast.Unparen(e)) == flag
+	}
+	for _, st := range m.decl.Body.List {
+		if st.End() >= call.Pos() {
+			break
+		}
+		if a, ok := st.(*ast.AssignStmt); ok && len(a.Lhs) == 1 && len(a.Rhs) == 1 && ident(a.Lhs[0]) == alias.Name {
+			owner, flag, other = "", "", ""
+			if v, ok := a.Rhs[0].(*ast.SelectorExpr); ok && v.Sel.Name == field {
+				owner = m.src.text(v.X)
+			}
+		}
+		cond, ok := st.(*ast.IfStmt)
+		if !ok || owner == "" || cond.Init != nil || cond.Else != nil || len(cond.Body.List) == 0 {
+			continue
+		}
+		if _, ok := cond.Body.List[len(cond.Body.List)-1].(*ast.ReturnStmt); ok && flag != "" && implies(cond.Cond) {
+			return "", ""
+		}
+		if len(cond.Body.List) != 1 {
+			continue
+		}
+		a, ok := cond.Body.List[0].(*ast.AssignStmt)
+		if !ok || len(a.Lhs) != 1 || len(a.Rhs) != 1 || ident(a.Lhs[0]) != alias.Name {
+			continue
+		}
+		v, ok := a.Rhs[0].(*ast.SelectorExpr)
+		if !ok || m.src.text(v.X) != owner || !infraKey.MatchString(m.src.text(cond.Cond)) || flag != "" {
+			return "", ""
+		}
+		flag, other = m.src.text(cond.Cond), v.Sel.Name
+	}
+	return flag, other
+}
+
+func (b *flowBuilder) infraEdge(from, to int, kind string) *InfraBinding {
+	var match *InfraBinding
+	for j := range b.graph.Framework {
+		d := &b.graph.Framework[j]
+		if d.Function != from || d.Kind != kind || d.Candidate || d.Operation == "ExecInTx" {
+			continue
+		}
+		for _, edge := range b.calls[from][d.pos] {
+			if edge.To != to {
+				continue
+			}
+			if (d.guard != "" && d.alternate.key != d.Instance) || (match != nil && match.Instance != d.Instance) {
+				return nil
+			}
+			match = d
+		}
+	}
+
+	return match
+}
+
+// A registry-backed wrapper named Get or Set may execute a script or a
+// counter instead. Prefer the resolved operation over the wrapper's name.
+func (b *flowBuilder) unwrapInfraRedis() {
+	if len(b.graph.Framework) == 0 {
+		return
+	}
+	inner := map[int]bool{}
+	for site, r := range b.resources {
+		if r.System == "Redis" && r.Instance == "" {
+			inner[site.id] = true
+		}
+	}
+	for _, d := range b.graph.Framework {
+		if d.Kind != "Redis" || d.Candidate || d.constructor == "" {
+			continue
+		}
+		edges := b.calls[d.Function][d.pos]
+		if len(edges) == 1 && inner[edges[0].To] {
+			delete(b.resources, dbSite{d.Function, d.pos})
+		}
+	}
 }

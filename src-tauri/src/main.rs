@@ -134,7 +134,7 @@ async fn trace_calls(
             "-json",
             "-cache-source",
             "-depth",
-            "16",
+            "32",
             "-http-config",
             http_config.as_deref().unwrap_or(""),
             if fetch_deps.unwrap_or(false) {
@@ -176,7 +176,7 @@ async fn trace_api(
             "-json",
             "-cache-source",
             "-depth",
-            "16",
+            "32",
             "-http-config",
             http_config.as_deref().unwrap_or(""),
             if fetch_deps.unwrap_or(false) {

@@ -100,7 +100,7 @@ function upstreamReport(http) {
     <small>${esc([u.Workload, u.Module, u.Revision].filter(Boolean).join(" · "))}</small>
     <div>${esc(http.Handler || u.Issue || http.Note)}</div>
     ${(http.Queries || []).map(q => `<details>
-      <summary>${esc(q.Operation || "查询")} ${esc(q.Tables.join("、"))}</summary>
+      <summary>${esc(q.Operation || "查询")} ${esc(q.Tables.join(q.Alternatives ? " 或 " : "、"))}</summary>
       <div>${esc(q.Path.join(" → "))}</div>
       ${[...(q.Rules || []).filter(s => s.startsWith("调用条件")), ...(q.Filters || []), q.Order, q.Pagination].filter(Boolean).map(s => `<div>${esc(s)}</div>`).join("")}
     </details>`).join("")}

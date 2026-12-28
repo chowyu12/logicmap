@@ -134,10 +134,22 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 	}
 	b.discoverQueries(mark)
 	b.discoverResources(mark)
+	b.unwrapInfraRedis()
+	if len(g.Framework) > 0 {
+		s := infraSQL{b, map[*unit]*dbBindings{}}
+		s.modelSites(mark)
+		for id, m := range methods {
+			if !strings.HasSuffix(m.src.path, ".pb.go") {
+				s.discover(id, mark)
+			}
+		}
+	}
 	for _, dep := range g.Framework {
 		if dep.Kind == "数据库" && !dep.Candidate {
 			if q := b.queries[dbSite{dep.Function, dep.pos}]; q != nil {
-				q.Instance = dep.Instance
+				if dep.guard == "" || dep.alternate.key == dep.Instance {
+					q.Instance = dep.Instance
+				}
 				q.Evidence = append(q.Evidence, dep.Init)
 			}
 		}
@@ -728,6 +740,11 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 	if resource := b.resources[dbSite{b.id, c.Lparen}]; resource != nil {
 		r := *resource
 		if r.System == "Redis" {
+			if r.Instance == "" && len(b.stack) >= 2 {
+				if dep := b.infraEdge(b.stack[len(b.stack)-2], b.id, "Redis"); dep != nil {
+					r.Instance = dep.Instance
+				}
+			}
 			scope := redisScope{m: b.methods[0], r: b.resolver, state: &keyEval{index: b.keys}}
 			if len(b.arguments)+1 != len(b.stack) {
 				scope.m = b.methods[b.id]
@@ -763,12 +780,13 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 		if q.Operation != "" {
 			kind = "数据库写入"
 		}
-		id := b.node(c, kind, q.summary(), next)
 		copyQuery := *q
+		b.bindInstance(&copyQuery)
+		id := b.node(c, kind, copyQuery.summary(), next)
 		copyQuery.Path = b.callPath()
 		if b.resolver != nil && b.resolver.config.upstream {
 			copyQuery.Rules = slices.Clone(q.Rules)
-			copyQuery.Evidence = slices.Clone(q.Evidence)
+			copyQuery.Evidence = slices.Clone(copyQuery.Evidence)
 			b.batchGuards(&copyQuery, c)
 		}
 

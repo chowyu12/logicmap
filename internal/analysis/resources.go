@@ -27,7 +27,7 @@ type Resource struct {
 }
 
 func (r Resource) summary() string {
-	action := map[string]string{"GET": "读取", "SET": "写入", "SETNX": "不存在时写入", "HGET": "读取哈希字段", "HSET": "写入哈希字段", "HGETALL": "读取哈希", "DEL": "删除", "EXISTS": "检查是否存在", "EXPIRE": "设置过期时间", "INCR": "递增", "MGET": "批量读取", "MSETEX": "批量写入", "MSET": "批量写入", "ZADD": "写入有序集合", "LPUSH": "写入队列", "SADD": "写入集合", "GetObject": "下载对象", "PutObject": "上传对象", "DeleteObject": "删除对象"}[r.Operation]
+	action := map[string]string{"GET": "读取", "SET": "写入", "SETNX": "不存在时写入", "HGET": "读取哈希字段", "HSET": "写入哈希字段", "HGETALL": "读取哈希", "DEL": "删除", "EXISTS": "检查是否存在", "EXPIRE": "设置过期时间", "INCR": "递增", "MGET": "批量读取", "EVAL": "执行脚本", "EVALSHA": "按摘要执行脚本", "MSETEX": "批量写入", "MSET": "批量写入", "ZADD": "写入有序集合", "LPUSH": "写入队列", "SADD": "写入集合", "GetObject": "下载对象", "PutObject": "上传对象", "DeleteObject": "删除对象"}[r.Operation]
 	if r.System == "对象存储" {
 		return action + " · " + strings.TrimPrefix(r.Key, "&")
 	}
@@ -57,6 +57,24 @@ func (r Resource) summary() string {
 func (r *Resource) resolveKey(scope redisScope, c *ast.CallExpr) {
 	m := scope.m
 	k := keyOffset(m, c)
+	if r.Operation == "EVAL" || r.Operation == "EVALSHA" {
+		// Infra Utils accepts context, script, keys and arguments. Never include the script.
+		r.Key = "动态键集合"
+		r.Dynamic = true
+		if keys := batchKeys(m, c.Args[2]); len(keys) > 0 {
+			key := scope.key(keys[0], 0)
+			if len(key) > 0 && key[0] != "" {
+				r.Key = key.display()
+				r.Prefix = key[0]
+				r.Dynamic = len(key) > 1 || len(keys) > 1
+				r.Conditional = scope.state.conditional
+				if len(keys) > 1 {
+					r.Key += "（首个键，另有动态参数）"
+				}
+			}
+		}
+		return
+	}
 	if r.Operation == "MSETEX" {
 		r.Key = "批量动态键"
 		r.Dynamic = true
@@ -97,11 +115,16 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 	name := sel.Sel.Name
 	receiver := strings.ToLower(shortName(sel.X))
 	origin := strings.ToLower(m.src.imports[ident(sel.X)])
+	infraRedis := false
 	// A client alias can be arbitrary. Resolve typed parameters and receiver
 	// fields even if the client package itself isn't in the workspace.
 	addType := func(f *source, t ast.Expr) {
 		if v, ok := bare(t).(*ast.SelectorExpr); ok {
-			origin += " " + strings.ToLower(f.imports[ident(v.X)])
+			pkg := f.imports[ident(v.X)]
+			origin += " " + strings.ToLower(pkg)
+			if x := infraImport.FindStringSubmatch(pkg); x != nil && x[1] == "redis" {
+				infraRedis = true
+			}
 		}
 	}
 	if id := ident(sel.X); id != "" {
@@ -167,6 +190,7 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 		for _, dep := range b.graph.Framework {
 			if dep.Function == i && dep.pos == c.Lparen && dep.Kind == "Redis" && !dep.Candidate {
 				r.Instance = dep.Instance
+				infraRedis = true
 				switch name {
 				case "HMGetReturnMap":
 					name = "HMGet"
@@ -181,6 +205,10 @@ func (b *flowBuilder) clientAt(i int, c *ast.CallExpr) *Resource {
 				}
 			}
 		}
+	}
+	if infraRedis && (name == "Eval" || name == "EvalSha" || name == "EvalSHA") && len(c.Args) >= 3 {
+		r.System, r.Client, r.Operation = "Redis", shortName(sel.X), strings.ToUpper(name)
+		return r
 	}
 	if r.Instance == "" && !strings.Contains(receiver, "redis") && !strings.Contains(origin, "redis") {
 		return nil
@@ -227,6 +255,9 @@ func keyOffset(m *method, c *ast.CallExpr) int {
 var batchSQL = regexp.MustCompile("(?i)^insert\\s+into\\s+([`a-z0-9_.]+)\\s*$")
 
 func queryFromSQL(s string, batch bool) *DatabaseQuery {
+	if hit := infraUpdate.FindStringSubmatch(s); hit != nil {
+		return &DatabaseQuery{Tables: []string{hit[1]}, Operation: "更新", Rules: []string{"更新列由传入的映射决定，筛选条件运行时拼接"}}
+	}
 	if q := literalQuery(s); q != nil {
 		if st, err := sql.Parse(s); err == nil {
 			if sel, ok := st.(*sql.Select); ok && len(sel.From) > 1 {

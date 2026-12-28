@@ -35,7 +35,7 @@ func (w *serviceWalk) serviceAccess(root int) []FlowNode {
 			}
 			site := dbSite{id, c.Lparen}
 			r := b.resources[site]
-			if (r != nil && (r.System == "HTTP" || r.Instance != "")) || (r == nil && b.queries[site] != nil) {
+			if (r != nil && (r.System == "HTTP" || r.System == "Redis" || r.Instance != "")) || (r == nil && b.queries[site] != nil) {
 				node := frame.inline(c, 0)
 				order[node] = append(slices.Clone(paths[id]), c.Lparen)
 				return true

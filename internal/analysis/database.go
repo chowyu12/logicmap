@@ -13,6 +13,7 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	Alternatives              bool     `json:",omitempty"`
 	Instance                  string   `json:",omitempty"`
 	Engine                    string   `json:",omitempty"`
 	Operation                 string   `json:",omitempty"`
@@ -47,7 +48,11 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 		add(q.Operation+"表", q.Tables)
 		add("写入列", q.Writes)
 	} else {
-		add("查询表", q.Tables)
+		if q.Alternatives {
+			add("候选主表（按条件选择）", q.Tables)
+		} else {
+			add("查询表", q.Tables)
+		}
 	}
 	if q.Count {
 		add("查询方式", []string{"统计符合条件的记录数，并查询明细"})
@@ -82,7 +87,12 @@ func (q *DatabaseQuery) summary() string {
 	if q.Instance != "" {
 		action += " " + q.Instance + " ·"
 	}
-	s := action + " " + strings.Join(q.Tables, "、")
+	sep := "、"
+	if q.Alternatives {
+		sep = " 或 "
+		action += " 按条件选表"
+	}
+	s := action + " " + strings.Join(q.Tables, sep)
 	if q.Order != "" {
 		s += "，" + q.Order
 	}

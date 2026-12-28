@@ -14,7 +14,7 @@ import (
 const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 16] [-repo N] [目录 ...]
+logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
 
@@ -41,7 +41,7 @@ func apiCommand(args []string, w io.Writer) error {
 	var format flowFormat
 	var httpConfig, live string
 	var fetch, cacheSource, logic, flow bool
-	depth := 16
+	depth := 32
 	if op == "trace" {
 		format.bind(flags)
 		flags.StringVar(&live, "live", "", "实时追踪配置名称")
@@ -50,7 +50,7 @@ func apiCommand(args []string, w io.Writer) error {
 		flags.BoolVar(&flow, "flow", false, "导出中文业务流程图（Mermaid，搭配 -json 输出结构化图）")
 		flags.BoolVar(&logic, "logic", false, "整理实现逻辑")
 		flags.BoolVar(&cacheSource, "cache-source", false, "在 JSON 附加命中缓存的函数源码")
-		flags.IntVar(&depth, "depth", 16, "最大调用深度")
+		flags.IntVar(&depth, "depth", depth, "最大调用深度")
 		flags.StringVar(&rpc, "rpc", "", "筛选 RPC，* 为全部")
 	}
 
