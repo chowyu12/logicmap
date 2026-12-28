@@ -1,0 +1,246 @@
+#callers:has(.am) {
+  width: min(1440px, 96vw);
+  height: 94vh;
+}
+.am {
+  color: #192d49;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.am-heading,
+.am-tools,
+.am-modes,
+.am-tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.am-heading,
+.am-tag {
+  justify-content: space-between;
+}
+.am-heading,
+.am-tools {
+  flex-wrap: wrap;
+}
+.am-heading small {
+  color: #4862b5;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+:is(#callers, body) .am h2 {
+  margin: 2px 0;
+  font:
+    700 22px/1.4 ui-monospace,
+    monospace;
+  color: #162c4a;
+}
+.am-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.am-tools {
+  margin: 12px 0 6px;
+}
+.am-space {
+  flex: 1;
+}
+.am-modes {
+  gap: 2px;
+  background: #edf2fa;
+  padding: 3px;
+  border-radius: 9px;
+}
+:is(#callers, body) .am :is(button, select) {
+  cursor: pointer;
+  margin: 0;
+  padding: 6px 11px;
+  color: #465a75;
+  font:
+    600 13px/1.5 system-ui,
+    sans-serif;
+  border: 1px solid #dae2ee;
+  border-radius: 7px;
+  background: white;
+  box-shadow: none;
+  transform: none;
+}
+:is(#callers, body) .am .am-modes button {
+  background: none;
+  border: 0;
+}
+:is(#callers, body) .am .am-modes [aria-pressed="true"] {
+  color: #2457db;
+  background: white;
+  box-shadow: 0 1px 4px #16396822;
+}
+:is(#callers, body) .am button:hover {
+  color: #1945bb;
+  border-color: #83a2ed;
+}
+.am-note,
+.am-foot {
+  color: #546986;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.am-viewport {
+  overflow: auto;
+  max-height: min(66vh, 860px);
+  border: 1px solid #dae4ef;
+  border-radius: 12px;
+  background:
+    radial-gradient(#d9e2f1 0.8px, transparent 1px) 0 0/18px 18px,
+    #f7faff;
+}
+.am-size {
+  position: relative;
+  margin: auto;
+  overflow: hidden;
+}
+.am-board {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.am-board svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.am .api {
+  --ink: #2458c3;
+}
+.am .rpc {
+  --ink: #7651c9;
+}
+.am .config {
+  --ink: #a26308;
+}
+.am .read {
+  --ink: #007763;
+}
+.am .write {
+  --ink: #ba3825;
+}
+.am-board path {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.8;
+  opacity: 0.68;
+}
+.am-board path.am-active {
+  stroke-width: 2.6;
+  opacity: 1;
+}
+.am-board .am-dim {
+  opacity: 0.17;
+}
+.am-col {
+  position: absolute;
+  top: 11px;
+  color: #52647d;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+:is(#callers, body) .am button.am-card {
+  position: absolute;
+  display: block;
+  box-sizing: border-box;
+  border: 1px solid #cedbeb;
+  border-left: 4px solid var(--ink);
+  text-align: left;
+  padding: 10px 12px;
+  color: #192d49;
+  border-radius: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--ink) 6%, white),
+    white
+  );
+  box-shadow: 0 2px 5px #1b36500a;
+}
+:is(#callers, body) .am .am-card:is(:hover, [aria-pressed="true"]) {
+  outline: 2px solid var(--ink);
+  opacity: 1;
+}
+.am-tag {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+.am-tag i {
+  background: var(--ink);
+  color: white;
+  min-width: 19px;
+  border-radius: 12px;
+  text-align: center;
+  font-style: normal;
+}
+.am-card strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+}
+.am-card small,
+.am-hop small {
+  display: block;
+  margin-top: 4px;
+  color: #506584;
+  font:
+    400 12px/1.5 system-ui,
+    sans-serif;
+}
+.am-info:empty {
+  display: none;
+}
+.am-info {
+  margin-top: 12px;
+  padding: 14px;
+  background: #f4f7fc;
+  border-radius: 10px;
+}
+.am-info > strong {
+  display: block;
+  padding: 6px 0;
+}
+.am-close {
+  float: right;
+}
+.am-fact {
+  display: inline-block;
+  background: white;
+  margin: 4px 6px 2px 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+:is(#callers, body) .am details {
+  padding: 10px 14px;
+  margin-top: 8px;
+  background: white;
+  border-radius: 8px;
+  border: 1px solid #dde6f2;
+}
+:is(#callers, body) .am summary {
+  cursor: pointer;
+  font:
+    600 13px/1.6 system-ui,
+    sans-serif;
+}
+.am-hop {
+  border-left: 3px solid var(--ink, #c9d5e7);
+  padding: 4px 12px;
+  margin: 6px 0;
+  color: var(--ink, inherit);
+  font-weight: 600;
+}

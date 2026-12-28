@@ -152,7 +152,12 @@ logicmap api callers -redis-prefix 'orders:' -config-env test -config https://co
 logicmap api callers -apollo 'routing.*' ./gateway ./backend
 logicmap api callers -apollo 'routing.*' -namespace orders -config-env stage -json ./workspace
 logicmap api callers -apollo routing.east ./workspace
+logicmap api callers -apollo 'routing.*' -flow-html ./workspace > apollo-flow.html
 ```
+
+App 反查结果默认展示交互图。CLI 用 `-flow-html` 导出同一张图，在浏览器中离线打开。可按命名空间、读取、写入或仅配置筛选。点击节点高亮相关路径，在下方逐层展开原始调用链、仓库、源码位置和 SQL 证据。再次点击取消选择。导出文件含本地路径与分析结果，分享前请检查。
+
+图中按 HTTP 方法和路径合并入口。相同的 gRPC 调用序列、配置来源及数据库操作合并展示，保留原始记录。直调和经其他服务转调分开，筛选条件不同的查询也分开。`SELECT … FOR UPDATE` 标为锁定读，更新单列为写入。连线表达静态依赖，不能证明运行时执行顺序或实际命中。
 
 - 仅读取本地源码、模块配置和 Go 缓存。无需连接 Apollo。环境参数用于核对配置文件来源，不会排除源码中尚未找到对应文件的依赖。
 - 回溯 HTTP 入口、Go 调用和 gRPC 注册，展示配置读取位置、键匹配规则、转换函数和使用位置。初始化读取与请求时使用分开标注。支持静态键、命名空间映射、前缀遍历和可追踪的分表映射。
