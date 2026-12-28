@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -52,16 +51,7 @@ func TestLiveDeployment(t *testing.T) {
 		t.Fatal(rev, err)
 	}
 }
-func TestLiveReleaseAndGateway(t *testing.T) {
-	s := liveService{Module: "example.org/ledger", Keys: []string{"billing.url"}, Apollo: testProvider(t, `{"data":{"rows":[{"release_id":15,"configurations":[{"key":"unrelated","value":"private"},{"key":"billing.url","value":"https://billing.test"}]}]}}`)}
-	d, err := s.config(context.Background())
-	if err != nil || len(d.values) != 1 || d.values["billing.url"] != "https://billing.test" || !strings.Contains(d.source, "15") {
-		t.Fatal(d, err)
-	}
-	s.Apollo = testProvider(t, `{"data":{"rows":[{"is_abandoned":true,"configurations":{"billing.url":"https://billing.test"}}]}}`)
-	if _, err := s.config(context.Background()); err == nil {
-		t.Fatal("abandoned release")
-	}
+func TestLiveGateway(t *testing.T) {
 	run := liveRun{now: time.Unix(7200, 0), snapshot: &routeSnapshot{}, summary: &LiveSummary{}, profile: liveProfile{Hours: 1, Gateway: testProvider(t, `{"data":{"rows":[{"method":"GET","host":"billing.test","path":"/read","service":"ledger","hits":"{{from}}"}]}}`)}}
 	if err := run.gateway([]string{"/read", "/read"}, []string{"billing.test"}); err != nil || run.summary.Paths != 1 || run.snapshot.Routes[0].Hits != 3600 {
 		t.Fatal(err)

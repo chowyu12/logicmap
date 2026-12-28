@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,14 +29,10 @@ type liveQuery struct {
 	Limit   int
 }
 type liveService struct {
-	switches                            []string
 	Namespace                           string
 	Module, Workload, Image, TagPattern string
-	Keys                                []string
-	Apollo                              liveQuery
 }
 type liveProfile struct {
-	Shards              *liveQuery
 	Upstreams           *liveQuery
 	Discovery           *discoveryRules
 	GatewayFallback     *liveQuery
@@ -61,7 +56,6 @@ type LiveSummary struct {
 	Environment, ObservedAt string
 	Hours, Paths, Routes    int
 	Versions                map[string]string
-	Releases                map[string]string
 }
 type liveRun struct {
 	upstreams    map[string]UpstreamEvidence
@@ -99,8 +93,8 @@ func loadProfile(name string) (liveProfile, error) {
 	}
 	seen := map[string]bool{}
 	for _, s := range p.Services {
-		if seen[s.Module] || module.CheckPath(s.Module) != nil || s.Workload == "" || s.Image == "" || len(s.Keys) == 0 {
-			return p, errors.New("请配置唯一模块、工作负载、镜像名和配置项")
+		if seen[s.Module] || module.CheckPath(s.Module) != nil || s.Workload == "" || s.Image == "" {
+			return p, errors.New("请配置唯一模块、工作负载和镜像名")
 		}
 		seen[s.Module] = true
 	}
@@ -222,74 +216,6 @@ func (s liveService) revision(rows []workload) (string, error) {
 	return rev, nil
 }
 
-type release struct {
-	ReleaseID      json.Number `json:"release_id"`
-	ReleaseKey     string      `json:"releaseKey"`
-	Abandoned      bool        `json:"is_abandoned"`
-	Configurations json.RawMessage
-}
-
-func (s liveService) config(ctx context.Context) (configDoc, error) {
-	var rows []release
-	var d configDoc
-	if err := s.Apollo.read(ctx, &rows); err != nil {
-		return d, err
-	}
-	if len(rows) != 1 || rows[0].Abandoned {
-		return d, errors.New("需要一条生效发布")
-	}
-	r := rows[0]
-	values := map[string]string{}
-	if json.Unmarshal(r.Configurations, &values) != nil {
-		var pairs []struct {
-			Key   string
-			Value json.RawMessage
-		}
-		if json.Unmarshal(r.Configurations, &pairs) != nil {
-			return d, errors.New("发布配置格式无效")
-		}
-		for _, p := range pairs {
-			if !slices.Contains(s.Keys, p.Key) && !slices.Contains(s.switches, p.Key) {
-				continue
-			}
-			var v string
-			if json.Unmarshal(p.Value, &v) != nil {
-				return d, errors.New("基址配置不是字符串")
-			}
-			if old, ok := values[p.Key]; ok && old != v {
-				return d, errors.New("基址配置冲突")
-			}
-			values[p.Key] = v
-		}
-	}
-	d = configDoc{module: s.Module, source: "Apollo", values: map[string]string{}}
-	if r.ReleaseID != "" {
-		d.source += " · 发布 " + r.ReleaseID.String()
-	} else if profileName.MatchString(r.ReleaseKey) {
-		d.source += " · 发布 " + r.ReleaseKey
-	}
-	d.switches = map[string]string{}
-	for _, key := range s.switches {
-		if switchValue(values[key]) {
-			d.switches[key] = values[key]
-		}
-	}
-	var invalid []string
-	for _, k := range s.Keys {
-		v := values[k]
-		u, err := url.Parse(v)
-		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || strings.ContainsAny(u.Host, "$*{}") {
-			invalid = append(invalid, k)
-			continue
-		}
-		d.values[k] = v
-	}
-	if len(invalid) > 0 {
-		return d, fmt.Errorf("基址 %s 缺失或不可用", strings.Join(invalid, ", "))
-	}
-	return d, nil
-}
-
 func startLive(name string) (*liveRun, error) {
 	p, err := loadProfile(name)
 	if err != nil {
@@ -297,7 +223,7 @@ func startLive(name string) (*liveRun, error) {
 	}
 	now := time.Now().UTC()
 	snap := &routeSnapshot{Environment: p.Environment, ObservedAt: now.Format(time.RFC3339), Deployments: map[string]string{}}
-	run := &liveRun{snapshot: snap, now: now, profile: p, summary: &LiveSummary{Environment: p.Environment, ObservedAt: snap.ObservedAt, Versions: snap.Deployments, Releases: map[string]string{}, Hours: p.Hours}}
+	run := &liveRun{snapshot: snap, now: now, profile: p, summary: &LiveSummary{Environment: p.Environment, ObservedAt: snap.ObservedAt, Versions: snap.Deployments, Hours: p.Hours}}
 	if p.Discovery != nil {
 		run.summary.Mappings = map[string]*ServiceMapping{}
 		run.attempted = map[string]bool{}
@@ -312,7 +238,7 @@ func startLive(name string) (*liveRun, error) {
 		return nil, fmt.Errorf("Kubernetes · %w", err)
 	}
 	type result struct {
-		doc     configDoc
+		module  string
 		version string
 		err     error
 	}
@@ -326,16 +252,11 @@ func startLive(name string) (*liveRun, error) {
 		go func() {
 			jobs <- struct{}{}
 			defer func() { <-jobs }()
-			d, err := s.config(ctx)
-			if err != nil {
-				done <- result{err: fmt.Errorf("Apollo %s · %w", s.Module, err)}
-				return
-			}
 			v, err := resolveRevision(ctx, s.Module, rev)
 			if err != nil {
 				err = fmt.Errorf("部署源码 %s@%s · %w", s.Module, rev, err)
 			}
-			done <- result{d, v, err}
+			done <- result{s.Module, v, err}
 		}()
 	}
 	for range p.Services {
@@ -343,9 +264,7 @@ func startLive(name string) (*liveRun, error) {
 		if res.err != nil {
 			return nil, res.err
 		}
-		snap.Deployments[res.doc.module] = res.version
-		snap.docs = append(snap.docs, res.doc)
-		run.summary.Releases[res.doc.module] = res.doc.source
+		snap.Deployments[res.module] = res.version
 	}
 	return run, nil
 }

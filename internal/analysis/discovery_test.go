@@ -6,7 +6,7 @@ import (
 )
 
 func TestDiscoveryIdentity(t *testing.T) {
-	d := discoveryRules{ModulePrefix: "example.org/", Workload: "prod-{{module}}", TagPattern: "^build-([a-f0-9]+)$", AppKeys: []string{"app.id"}, Apollo: liveQuery{Command: []string{"/bin/read", "{{app}}"}}}
+	d := discoveryRules{ModulePrefix: "example.org/", Workload: "prod-{{module}}", TagPattern: "^build-([a-f0-9]+)$", AppKeys: []string{"app.id"}}
 	if err := d.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAutomaticLiveTrace(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	writeFixture(t, a, map[string]string{
 		".git/config": "", "go.mod": "module example.org/shop",
-		"etc/app_prod.yaml": "identity: &id shop.api\napp:\n  id: *id\n",
+		"etc/app_prod.yaml": "identity: &id shop.api\napp:\n  id: *id\nledger.base: https://shop.api.test\n",
 		"front.go": `package front
  import "net/http"
  func mount(r Router){r.POST("/begin",Begin)}
@@ -54,9 +54,9 @@ func TestAutomaticLiveTrace(t *testing.T) {
 		"ledger/server.go": `package ledger
  func mount(r Router){r.GET("/read",Read)}
  func Read(){db.Query("select id from orders")}`})
-	d := &discoveryRules{ModulePrefix: "example.org/", Workload: "prod-{{module}}", TagPattern: "^build-([a-f0-9]+)$", AppKeys: []string{"app.id"}, Apollo: testProvider(t, `{"data":{"rows":[{"release_id":1,"configurations":{"ledger.base":"https://{{app}}.test","other":"private"}}]}}`)}
+	d := &discoveryRules{ModulePrefix: "example.org/", Workload: "prod-{{module}}", TagPattern: "^build-([a-f0-9]+)$", AppKeys: []string{"app.id"}}
 	p := liveProfile{Environment: "prod", Hours: 1, Discovery: d, Kubernetes: testProvider(t, `{"data":{"rows":[{"name":"prod-{{modules}}","replicas":1,"updated_replicas":1,"available_replicas":1,"images":["host/shop:build-1234abc"]}]}}`), Gateway: testProvider(t, `{"data":{"rows":[{"host":"shop.api.test","method":"GET","path":"/read","service":"ledger","hits":"6"}]}}`)}
-	run := &liveRun{profile: p, summary: &LiveSummary{Mappings: map[string]*ServiceMapping{}, Releases: map[string]string{}}, snapshot: &routeSnapshot{Environment: "prod", Deployments: map[string]string{}}}
+	run := &liveRun{profile: p, summary: &LiveSummary{Mappings: map[string]*ServiceMapping{}}, snapshot: &routeSnapshot{Environment: "prod", Deployments: map[string]string{}}}
 	g, err := traceLocal([]string{a, b}, TraceOptions{live: run, Logic: true, HTTPMethod: "POST", URL: "/begin", Depth: 12, Repo: -1, Root: -1})
 	if err != nil {
 		t.Fatal(err)
