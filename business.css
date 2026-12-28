@@ -396,3 +396,23 @@
   line-height: 1.7;
 }
 #trace .shardLookup output:empty { display: none; }
+
+#trace .bizNode:has(.queryFacts) {
+  width: 266px;
+}
+#trace .bizNode .queryFacts {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid #c9d9e5;
+  margin: 7px 0 0;
+  padding-top: 7px;
+}
+#trace .queryFacts > span {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  color: #26425d;
+  font: 12px/1.45 system-ui;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#trace .queryFacts strong {color: #126655;}

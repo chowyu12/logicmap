@@ -13,6 +13,7 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	FlowLines                 []string `json:",omitempty"`
 	ShardDiagnostics          []string `json:",omitempty"`
 	ShardSource               string   `json:",omitempty"`
 	Shard                     bool     `json:",omitempty"`
@@ -557,6 +558,7 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 			}
 		}
 	}
+	b.queryFlowLines(q, edge.From)
 	q.response(b.graph.API)
 	if q.Shard && len(q.Columns) > 0 {
 		for _, name := range q.Columns {

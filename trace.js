@@ -188,7 +188,7 @@ layer.addEventListener("change", (event) => {
   panel.querySelector("[data-direct-profile]").hidden = event.target.value !== "direct";
   panel.querySelector("output").textContent = "";
 });
-async function resolveShard(button, entry) {
+async function resolveShard(button, entry, updateLocal) {
   const panel = button.closest(".shardLookup");
   const result = panel.querySelector("output");
   const shardValues = panel.querySelector("input").value.trim().replaceAll("，", ",");
@@ -231,7 +231,7 @@ async function resolveShard(button, entry) {
     const db = access.Database;
     const notes = db.ShardDiagnostics || [];
     if (mode === "config") {
-      result.textContent = notes.join("\n");
+      updateLocal(data, env);
       return;
     }
     const start = notes.length ? db.Rules.indexOf(notes[0]) : db.Rules.findIndex(r => r.startsWith("源码依据 ·")) + 1;
@@ -243,7 +243,7 @@ async function resolveShard(button, entry) {
     controls.forEach(el => { el.disabled = false; });
   }
 }
-function render(g, entry) {
+function render(g, entry, restore) {
   const httpNodes = g.ServiceFlow?.Nodes.filter((n) => n.HTTP) || [];
   const observed = httpNodes.filter((n) => (n.Hits ?? n.HTTP?.Route?.Hits) > 0).length;
   const missing = g.MissingModules || [],
@@ -288,6 +288,10 @@ function render(g, entry) {
           ? stageView(g)
           : g.CoreFlow || g.Flow,
     selectedStep = 1;
+  if (restore) {
+    flow = restore.stage ? stageView(g, restore.open) : g[restore.view] || flow;
+    selectedStep = flow.Nodes[restore.id - 1] ? restore.id : flow.Entry;
+  }
   function showFlow(target, id) {
     flow = target;
     selectedStep = id;
@@ -674,7 +678,12 @@ function render(g, entry) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
-    if ("shard" in d) return resolveShard(b, entry);
+    if ("shard" in d) return resolveShard(b, entry, (data, env) => {
+      render(data, entry, {
+        env, id: selectedStep, stage: !!flow.StageCount, open: flow.Open,
+        view: flow === g.ServiceFlow ? "ServiceFlow" : flow === g.Flow ? "Flow" : "CoreFlow",
+      });
+    });
     if ("routes" in d) {
       const snapshot = entry;
       const select = routeFile ? Promise.resolve("") : invoke("pick_config");
@@ -752,5 +761,14 @@ function render(g, entry) {
     }
   };
   draw(false);
+  if (restore) {
+    for (const panel of layer.querySelectorAll(".shardLookup")) {
+      const select = panel.querySelector("[data-shard-mode]");
+      select.value = "config";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      panel.querySelector("[data-config-env] input").value = restore.env;
+      panel.querySelector("output").textContent = "已更新流程图中的本地配置来源";
+    }
+  }
   menu();
 }

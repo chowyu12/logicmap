@@ -312,6 +312,17 @@ logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile def
 
 此模式只显示下游模块的本地文件、应用 ID、服务地址和目标命名空间的订阅情况。无需输入分表值，不连接 Apollo，不读取发布值，不下载依赖。服务地址仅显示协议、主机和端口，动态表名保留未确认状态。
 
+#### 在业务流程图中查看配置和选表过程
+
+App 的数据库节点和服务总览会直接显示消费方应用、配置文件、命名空间、配置键前缀、读取字段与行号、分组规则、选表字段及查询条件。默认根据启动文件定位订阅。选「仅看本地 Apollo 配置」并指定环境后，点击「查看配置」即可更新图中的来源。环境留空时详情列出各环境，图中优先标注源码默认文件。无法确定唯一订阅时会标明原因。
+
+```sh
+logicmap api trace POST /orders -flow -shard-profile config:stage ./workspace
+logicmap api trace POST /orders -flow-services -flow-html -shard-profile config:stage ./workspace > orders.html
+```
+
+CLI 的 Mermaid、离线 HTML 和 JSON 使用相同的查询摘要（`Database.FlowLines`）。例如源码遍历 `routing.` 前缀并按区域字段选表时，图中显示 `routing.*`。星号表示匹配范围，无法仅凭订阅文件确认完整键名、物理表或实际执行的 SQL。点击节点可核对配置读取、转换函数与调用路径。
+
 #### 从工作区自动发现 Apollo
 
 在可信工作区打开 App 的「分表定位」，选择「自动发现 Apollo · 只读」，点击「解析分表」。环境和分表值都可留空。CLI 的 `api trace` 和 `trace` 共用同一套解析，不需要创建本机 profile、导入快照或连接 Kubernetes。

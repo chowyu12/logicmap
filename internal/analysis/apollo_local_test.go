@@ -29,3 +29,23 @@ func TestLocalApolloOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowSubscriptionFollowsSelectedFile(t *testing.T) {
+	rule := &shardRule{startupFile: "etc/app_local.yaml", namespace: "eu"}
+	docs := []configDoc{
+		{env: "local", source: rule.startupFile, values: map[string]string{"Name": "demo", "Apollo.Namespace": "eu"}},
+		{env: "stage", source: "etc/app_stage.yaml", values: map[string]string{"Name": "billing", "Apollo.Namespace": "common, eu"}},
+	}
+	if got := shardOrigin(docs, rule, ""); got != "demo · etc/app_local.yaml" {
+		t.Fatal(got)
+	}
+	if got := shardOrigin(docs, rule, "stage"); got != "billing · etc/app_stage.yaml" {
+		t.Fatal(got)
+	}
+	if got := shardOrigin(docs, rule, "other"); got != "未找到匹配的本地订阅" {
+		t.Fatal(got)
+	}
+	if got := shardOrigin(append(docs, docs[1]), rule, "stage"); !strings.Contains(got, "多份") {
+		t.Fatal(got)
+	}
+}

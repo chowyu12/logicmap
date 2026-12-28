@@ -12,6 +12,18 @@ const esc = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+function queryFacts(node) {
+  const queries = [node, ...(node.Accesses || [])]
+    .map((item) => item.Database?.FlowLines)
+    .filter((lines) => lines?.length);
+  return queries.map((lines) =>
+    `<span class="queryFacts">${lines.map((line) => {
+      const split = line.indexOf(" · ");
+      return split < 0 ? `<span>${esc(line)}</span>` :
+        `<span><strong>${esc(line.slice(0, split))}</strong>${esc(line.slice(split + 3))}</span>`;
+    }).join("")}</span>`
+  ).join("");
+}
 const hue = (k) =>
   ({
     接收请求: "blue",
@@ -145,7 +157,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
   plane.classList.toggle("swim", !!lanes);
   plane.innerHTML = Nodes.map(
     (n) =>
-      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.HTTP?.Route?.Service ? " · " + esc(n.HTTP.Route.Status) : n.Deployment ? " · 部署版本" : n.VersionNote ? " · 版本候选" : n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(flow.Overview ? serviceLabel(n.Text) : n.Text)}</b>${n.HTTP ? `<span class="flowBadge">${n.Accesses?.length ? "查看数据库访问 · " + n.Accesses.length + " 项" : "查看实现依据"}</span>` : n.Accesses?.length ? `<span class="flowBadge">${esc([...new Set(n.Accesses.map((a) => (a.Database ? [a.Database.Instance, a.Database.Tables.join(a.Database.Alternatives ? " 或 " : "、")].filter(Boolean).join(" ") : a.Resource.Operation + " " + (a.Resource.Instance || a.Resource.Key || a.Resource.System))))].join("、"))}</span>` : ""}${n.Callee && !flow.Overview ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
+      `<button class="bizNode ${hue(n.Kind)} ${n.Steps ? "bizStage" : ""}" data-node="${n.ID}"><span>${n.StageID ? "阶段 " + n.StageID + " · " : ""}${n.Kind === "判断" ? "◇ " : ""}${esc(n.Kind)}${n.HTTP?.Route?.Service ? " · " + esc(n.HTTP.Route.Status) : n.Deployment ? " · 部署版本" : n.VersionNote ? " · 版本候选" : n.Candidate ? " · 候选" : ""}${n.Steps ? "" : `<i>L${n.Line}</i>`}</span><b>${esc(flow.Overview ? serviceLabel(n.Text) : n.Text)}</b>${queryFacts(n)}${n.HTTP ? `<span class="flowBadge">${n.Accesses?.length ? "查看数据库访问 · " + n.Accesses.length + " 项" : "查看实现依据"}</span>` : n.Accesses?.length ? `<span class="flowBadge">${esc([...new Set(n.Accesses.map((a) => (a.Database ? [a.Database.Instance, a.Database.Tables.join(a.Database.Alternatives ? " 或 " : "、")].filter(Boolean).join(" ") : a.Resource.Operation + " " + (a.Resource.Instance || a.Resource.Key || a.Resource.System))))].join("、"))}</span>` : ""}${n.Callee && !flow.Overview ? `<span class="flowBadge">调用 → ${esc(n.Callee)}</span>` : ""}${n.Resource ? `<span class="flowBadge">${esc(n.Resource.Operation)} · 查看访问路径</span>` : n.Database?.Operation ? `<span class="flowBadge">查看写入依据</span>` : n.Database ? `<span class="flowBadge">查看查询 · ${n.Database.Filters?.length || 0} 个筛选条件 · ${n.Database.Columns?.length || 0} 个读取列</span>` : n.Steps ? `<span class="flowBadge">＋ 展开判断与处理 · ${n.Steps.length} 步</span>` : ""}${n.Details?.length ? `<span class="flowBadge">＋ 展开${detailLabel(n.Details)} · ${n.Details.length}</span>` : ""}</button>`,
   ).join("");
   const cards = [...plane.children];
   for (const card of cards)

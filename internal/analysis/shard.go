@@ -19,6 +19,8 @@ import (
 // Rules are discovered only for a reachable dynamic model call. Never run
 // workspace code, or import a different version of a helper on a cache miss.
 type shardRule struct {
+	readSite                               string
+	configRead                             string
 	skipMissing                            bool
 	startupFile                            string
 	loading                                []string

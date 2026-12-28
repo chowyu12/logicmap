@@ -48,6 +48,11 @@ function renderWorkflow() {
         ? serviceLabel(a.dataset.text)
         : a.querySelector("h3").textContent,
     );
+    const facts = a.querySelector(".queryFacts");
+    if (facts) {
+      card.append(facts.cloneNode(true));
+      card.style.width = "254px";
+    }
     diagram.append(card);
     return card;
   });

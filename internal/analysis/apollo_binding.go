@@ -84,7 +84,9 @@ func (s *shardRule) bindConfig(cfg *redisConfigs, src *source, fn *ast.FuncDecl,
 				s.startupFile = file
 				s.loading = append(s.loading, start)
 			}
-			s.loading = append(s.loading, fmt.Sprintf("启动加载 · %s → GetConfig(%q) → %s → %s → %s（%s:%d）", init.Name.Name, s.namespace, field, shortName(decode.Fun), group, f.path, f.line(load)))
+			s.readSite = fmt.Sprintf("%s · L%d", field, f.line(load))
+			s.configRead = fmt.Sprintf("GetConfig(%q) → %s → %s → %s（%s:%d）", s.namespace, field, shortName(decode.Fun), group, f.path, f.line(load))
+			s.loading = append(s.loading, "启动加载 · "+init.Name.Name+" → "+s.configRead)
 			s.loading = append(s.loading, "Infra Utils 从 agollo 的命名空间缓存复制配置；配置变更通知本身不会改写已复制的字段")
 			for _, file := range src.files {
 				if !bytes.Contains(file.data, []byte("OnChange")) || !cfg.resolver.parseSource(file) {

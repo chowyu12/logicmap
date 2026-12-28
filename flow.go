@@ -15,6 +15,19 @@ import (
 	"github.com/chowyu12/logicmap/internal/analysis"
 )
 
+func queryLines(n analysis.FlowNode) []string {
+	var lines []string
+	if n.Database != nil {
+		lines = append(lines, n.Database.FlowLines...)
+	}
+	for _, access := range n.Accesses {
+		if access.Database != nil {
+			lines = append(lines, access.Database.FlowLines...)
+		}
+	}
+	return lines
+}
+
 // Mermaid accepts decimal entities. Keep source strings inside labels.
 func flowEscape(s string) string {
 	var out strings.Builder
@@ -83,7 +96,11 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 			} else if n.Candidate {
 				label += "（候选）"
 			}
-			fmt.Fprintf(&out, "  n%d%s\"%s\"%s\n", n.ID, left, flowEscape(label), right)
+			label = flowEscape(label)
+			for _, line := range queryLines(n) {
+				label += "<br/>" + flowEscape(line)
+			}
+			fmt.Fprintf(&out, "  n%d%s\"%s\"%s\n", n.ID, left, label, right)
 		}
 		if name != "" {
 			out.WriteString("  end\n")
@@ -145,16 +162,17 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 		links[e.From] = append(links[e.From], e)
 	}
 	t := template.Must(template.New("flow").Funcs(template.FuncMap{
-		"bindings": func() []analysis.InfraBinding { return framework },
-		"live":     func() *analysis.LiveSummary { return live },
-		"viewer":   func() template.JS { return template.JS(workflowLayoutJS + "\n" + workflowExportJS) },
-		"step":     func(id int) analysis.FlowNode { return core.Nodes[id-1] },
-		"paths":    func(id int) []analysis.FlowLink { return paths[id] },
-		"links":    func(id int) []analysis.FlowLink { return links[id] },
-		"kind":     func(id int) string { return f.Nodes[id-1].Kind },
-		"title":    func(id int) string { return f.Nodes[id-1].Text },
+		"queryLines": queryLines,
+		"bindings":   func() []analysis.InfraBinding { return framework },
+		"live":       func() *analysis.LiveSummary { return live },
+		"viewer":     func() template.JS { return template.JS(workflowLayoutJS + "\n" + workflowExportJS) },
+		"step":       func(id int) analysis.FlowNode { return core.Nodes[id-1] },
+		"paths":      func(id int) []analysis.FlowLink { return paths[id] },
+		"links":      func(id int) []analysis.FlowLink { return links[id] },
+		"kind":       func(id int) string { return f.Nodes[id-1].Kind },
+		"title":      func(id int) string { return f.Nodes[id-1].Text },
 	}).Parse(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LogicMap · {{title .Entry}}</title>
-<style>body{background:#f4f7fc;color:#203751;font:15px/1.6 system-ui;max-width:920px;margin:3em auto;padding:0 16px}article{background:white;border:1px solid #d9e3f2;border-left:5px solid #6288cf;border-radius:14px;padding:16px 22px;margin:16px 0;scroll-margin:16px;overflow-wrap:anywhere}article[data-role="数据访问"]{border-left:5px solid #159572}article[data-role="服务调用"]{border-left:5px solid #8859c8}article[data-role="业务判断"]{border-left:5px solid #cf8012}article:target{outline:2px solid #406afa}small,summary{color:#4c669b}summary{cursor:pointer}a{display:block;color:#2357c8;background:#f2f6ff;border-radius:6px;padding:7px 10px;margin-top:8px;text-decoration:none}a:hover{background:#e5edff}h3{margin:5px 0}details{padding:8px 0}li{margin:4px 0}#viewport{overflow:auto;max-height:72vh;margin-top:16px;border:1px solid #d9e3f2;border-radius:14px;background:#fff}#diagram{position:relative;margin:auto}#diagram b{position:absolute;top:0;height:100%;text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#f2f6ff;padding-top:10px;box-sizing:border-box;color:#39557c}#diagram b:nth-of-type(2){background:#f8f5fe}#diagram b:nth-of-type(3){background:#ecf9f6}#diagram a{position:absolute;width:246px;box-sizing:border-box;margin:0;background:white;border:1px solid #bbcdf1;border-left:4px solid #3968bf;color:#193652;overflow-wrap:anywhere;padding:9px 13px;font-size:14px;z-index:2}#diagram small{display:block}#diagram a:hover{outline:2px solid #406afa}#diagram a[data-role="数据访问"]{border-color:#159572}#diagram a[data-role="业务判断"]{border-color:#c48114}#routes{position:absolute;z-index:1;pointer-events:none}</style>
+<style>body{background:#f4f7fc;color:#203751;font:15px/1.6 system-ui;max-width:920px;margin:3em auto;padding:0 16px}article{background:white;border:1px solid #d9e3f2;border-left:5px solid #6288cf;border-radius:14px;padding:16px 22px;margin:16px 0;scroll-margin:16px;overflow-wrap:anywhere}article[data-role="数据访问"]{border-left:5px solid #159572}article[data-role="服务调用"]{border-left:5px solid #8859c8}article[data-role="业务判断"]{border-left:5px solid #cf8012}article:target{outline:2px solid #406afa}small,summary{color:#4c669b}summary{cursor:pointer}a{display:block;color:#2357c8;background:#f2f6ff;border-radius:6px;padding:7px 10px;margin-top:8px;text-decoration:none}a:hover{background:#e5edff}h3{margin:5px 0}details{padding:8px 0}li{margin:4px 0}#viewport{overflow:auto;max-height:72vh;margin-top:16px;border:1px solid #d9e3f2;border-radius:14px;background:#fff}#diagram{position:relative;margin:auto}#diagram b{position:absolute;top:0;height:100%;text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#f2f6ff;padding-top:10px;box-sizing:border-box;color:#39557c}#diagram b:nth-of-type(2){background:#f8f5fe}#diagram b:nth-of-type(3){background:#ecf9f6}#diagram a{position:absolute;width:246px;box-sizing:border-box;margin:0;background:white;border:1px solid #bbcdf1;border-left:4px solid #3968bf;color:#193652;overflow-wrap:anywhere;padding:9px 13px;font-size:14px;z-index:2}.queryFacts{font:12px/1.55 system-ui;text-align:left;color:#254766;margin-top:6px;border-top:1px solid #d9e3f2;padding-top:6px;overflow-wrap:anywhere}#diagram small{display:block}#diagram a:hover{outline:2px solid #406afa}#diagram a[data-role="数据访问"]{border-color:#159572}#diagram a[data-role="业务判断"]{border-color:#c48114}#routes{position:absolute;z-index:1;pointer-events:none}</style>
 <h2>{{title .Entry}}</h2>{{if .Overview}}服务总览 · 紫色实线表示调用，绿色虚线表示返回 · 网关记录按路径汇总，处理函数由源码推断{{else}}业务流程 · {{len .Nodes}} 个阶段 · 点击阶段展开判断和处理步骤{{end}}{{if .Partial}} · 部分流程未解析{{end}}
 {{with bindings}}<details><summary>框架依赖 · {{len .}} 处调用</summary>{{range .}}<p><b>{{.Kind}} · {{.Instance}}{{if .Candidate}}（候选）{{end}}</b> · {{.Field}}.{{.Operation}}<br>{{.Module}} · {{.Use.Path}} L{{.Use.Line}}<br>注入位置 · {{.Init.Path}} L{{.Init.Line}}</p>{{end}}</details>{{end}}
 {{with live}}<details><summary>HTTP 路由 · {{len .Requests}} 个调用位置 · {{.Paths}} 条网关查询路径</summary>
@@ -164,6 +182,7 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 {{if .Mappings}}<details><summary>服务映射 · {{len .Mappings}} · {{.Environment}} · {{.ObservedAt}}</summary>{{range $name,$m:=.Mappings}}<p><b>{{$name}}</b> · {{if $m.Namespace}}{{$m.Namespace}}/{{end}}{{$m.Workload}} {{$m.Revision}} {{if $m.Local}}（工作区源码）{{end}}<br>{{index live.Releases $name}} · {{$m.Source}} {{range $m.Keys}} · {{.}}{{end}}{{if $m.Issue}} · 待核实 {{$m.Issue}}{{end}}</p>{{end}}</details>{{end}}{{end}}
 <nav>{{range .Nodes}}{{if .Callee}}<a href="#s{{.ID}}">{{.ServiceLane}} → {{.Callee}} · {{if .RPC}}{{.RPC}}{{else}}{{.Text}}{{end}}</a> {{end}}{{end}}</nav><section id="viewport"><div id="diagram" data-overview="{{.Overview}}"><svg id="routes" width="0" height="0"><defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#8294ad"/></marker></defs></svg></div></section>
 {{range .Nodes}}<article id="s{{.ID}}" data-text="{{.Text}}{{if .HTTP}} · 数据访问 {{len .Accesses}} 项{{else}}{{range .Accesses}} · {{.Text}}{{end}}{{end}}" data-service="{{.ServiceLane}}" data-role="{{.Lane}}" data-kind="{{.Kind}}" data-external="{{if or .Resource .Database}}true{{else}}false{{end}}" data-candidate="{{.Candidate}}"><small>阶段 {{.ID}} · {{.Lane}} · {{.Kind}} · L{{.Line}}{{if gt .EndLine .Line}}–{{.EndLine}}{{end}}{{if .Candidate}} · 候选{{end}}</small><h3>{{if .Callee}}{{.ServiceLane}} → {{.Callee}} · {{if .RPC}}{{.RPC}}{{else}}{{.Text}}{{end}} · {{end}}{{.Text}}</h3>
+{{with queryLines .}}<div class="queryFacts">{{range .}}<div>{{.}}</div>{{end}}</div>{{end}}
 {{with .Registry}}<p>gRPC 注册名 · {{.}}</p>{{end}}{{with .Deployment}}<p>{{.}}</p>{{end}}{{with .HTTP}}<p>{{.Note}}</p><details><summary>HTTP 实现依据</summary><ol>{{range .Steps}}<li>{{.Name}} · {{.Path}} L{{.Line}}</li>{{end}}</ol></details>{{end}}
 {{range .Accesses}}<details open><summary>{{.Text}} · L{{.Line}}</summary>
  {{with .Database}}{{range .Sections}}<details><summary>{{.Title}} · {{len .Lines}}</summary><ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{end}}

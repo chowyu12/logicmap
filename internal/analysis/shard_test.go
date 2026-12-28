@@ -71,6 +71,11 @@ func TestShardModelUsesReturnedMapAndLocalConditions(t *testing.T) {
 	}
 	for _, n := range g.Flow.Nodes {
 		if q := n.Database; q != nil {
+			for _, want := range []string{"eu / routing.*", "order_no 前 3 位", "减 200", "按 zone 取 relation", "order_no IN (items)"} {
+				if !strings.Contains(strings.Join(q.FlowLines, " "), want) {
+					t.Fatalf("missing %s: %v", want, q.FlowLines)
+				}
+			}
 			if !q.Shard || strings.Join(q.Tables, ",") != "orders_1,orders_2" || !strings.Contains(strings.Join(q.Rules, " "), "zone=1 → orders_1 · order_no IN (20143, 20125)") || len(q.Filters) != 1 || !strings.Contains(q.Pagination, "items") {
 				t.Fatalf("%+v", q)
 			}

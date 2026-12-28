@@ -112,3 +112,18 @@ func TestStageExport(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryFactsInFlowExports(t *testing.T) {
+	q := &analysis.DatabaseQuery{FlowLines: []string{"配置 · routes / partition.*", "筛选 · region IN (items)", "来源 · <unsafe>"}}
+	for _, node := range []analysis.FlowNode{{ID: 1, Database: q}, {ID: 1, Accesses: []analysis.FlowNode{{Database: q}}}} {
+		f := &analysis.BusinessFlow{Entry: 1, Nodes: []analysis.FlowNode{node}}
+		var b bytes.Buffer
+		if err := writeFlow(&b, analysis.CallGraph{Flow: f}); err != nil || !strings.Contains(b.String(), "<br/>配置 · routes / partition.*") || strings.Contains(b.String(), "<unsafe>") {
+			t.Fatal(err, b.String())
+		}
+		b.Reset()
+		if err := writeFlowHTML(&b, f, f, nil, nil); err != nil || !strings.Contains(b.String(), `<div class="queryFacts"><div>配置 · routes / partition.*</div>`) || strings.Contains(b.String(), "<unsafe>") {
+			t.Fatalf("missing or unsafe query facts: %v", err)
+		}
+	}
+}
