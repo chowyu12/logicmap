@@ -136,7 +136,17 @@ function databaseReport(db, reverse = true) {
       : "";
   return `<div class="dbReport">
    ${db.Instance ? `<p>数据库实例　${esc(db.Instance)}</p>` : ""}
-   ${(reverse ? db.Tables : []).map((name) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
+   ${db.Shard ? `<section class="shardLookup" data-source="${esc(db.ShardSource)}" data-path="${esc(JSON.stringify(db.Path))}">
+   <b>分表定位</b>
+   <p>输入进入查询分支的数字串，多个值用逗号分隔。</p>
+   <input aria-label="分表输入" maxlength="2000" placeholder="输入分表值">
+   <select aria-label="分表配置来源">
+   <option value="offline">仅按源码分组</option>
+   <option value="file">本地映射文件</option>
+   <option value="apollo">只读 Apollo · default</option>
+   </select>
+   <button data-shard>解析分表</button><output aria-live="polite"></output></section>` : ""}
+   ${(reverse && !db.Shard ? db.Tables : []).map((name) => `<button data-db-reverse="${esc(name)}">按表反查 API · ${esc(name)}</button>`).join("")}
    ${db.Operation ? `<strong>${esc([db.Engine, db.Operation].filter(Boolean).join(" "))}</strong>` : ""}
  ${group("写入列", db.Writes)}
  ${db.Count ? "<p>统计符合条件的记录数，并查询明细</p>" : ""}
@@ -152,6 +162,38 @@ function databaseReport(db, reverse = true) {
      db.Evidence?.map((v) => v.Name + " · " + v.Path + ":" + v.Line),
    )}
    </div>`;
+}
+async function resolveShard(button, entry) {
+  const panel = button.closest(".shardLookup");
+  const result = panel.querySelector("output");
+  const shardValues = panel.querySelector("input").value.trim().replaceAll("，", ",");
+  if (!/^\d{1,19}(?:\s*,\s*\d{1,19}){0,99}$/.test(shardValues)) {
+    result.textContent = "请输入 1–100 个数字串，每个不超过 19 位。";
+    return;
+  }
+  const mode = panel.querySelector("select").value;
+  button.disabled = true;
+  result.textContent = "";
+  try {
+    const shardConfig = mode === "file" ? await invoke("pick_config") : "";
+    if (shardConfig == null || !panel.isConnected) return;
+    result.textContent = "正在核对分表规则与查询条件…";
+    const data = JSON.parse(await invoke(entry.method ? "trace_api" : "trace_calls", {
+      ...entry, httpConfig: routeFile, shardValues, shardConfig,
+      shardProfile: mode === "apollo" ? "default" : "",
+    }));
+    const access = [...(data.ServiceFlow?.Nodes || []).flatMap(n => n.Accesses || []),
+      ...(data.Flow?.Nodes || [])].find(n => n.Database?.ShardSource === panel.dataset.source &&
+        JSON.stringify(n.Database.Path) === panel.dataset.path);
+    if (!access) throw new Error("链路已变化，请刷新索引后重试。");
+    const db = access.Database;
+    result.textContent = [...db.Rules.slice(db.Rules.findIndex(r => r.startsWith("源码依据 ·")) + 1),
+      ...db.Filters, db.Order, db.Pagination].filter(Boolean).join("\n");
+  } catch (error) {
+    result.textContent = String(error);
+  } finally {
+    button.disabled = false;
+  }
 }
 function render(g, entry) {
   const httpNodes = g.ServiceFlow?.Nodes.filter((n) => n.HTTP) || [];
@@ -584,6 +626,7 @@ function render(g, entry) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("shard" in d) return resolveShard(b, entry);
     if ("routes" in d) {
       const snapshot = entry;
       const select = routeFile ? Promise.resolve("") : invoke("pick_config");

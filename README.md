@@ -277,7 +277,34 @@ logicmap api trace POST /reports -depth 32 -db ./workspace
 logicmap api trace POST /reports -depth 32 -json ./workspace | jq '.Framework'
 ```
 
-CLI 的 `-flow-html` 也包含框架依赖。旧版 SKU 专用参数已移除，动态表保留源码选表表达式。App 不再提供实时追踪按钮，跨服务部署核对仍可通过 CLI 的 `-live` 使用。
+CLI 的 `-flow-html` 也包含框架依赖。跨服务部署核对仍可通过 CLI 的 `-live` 使用。
+
+### 动态分表与查询条件
+
+在服务泳道选中下游处理节点，展开数据库访问。能从源码追溯到分组函数、配置解码和模型构造时，详情里会显示「分表定位」。输入进入数据库分支的数字串，可选择仅按源码分组、读取本地映射，或用本机 `default` 配置只读查询 Apollo。默认离线，输入不会传给 Apollo。
+
+```sh
+logicmap api trace POST /orders -db ./workspace
+logicmap api trace POST /orders -db -shard-values 20143,20211,20125 -shard-config ./mapping.json ./workspace
+logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile default ./workspace
+```
+
+`logicmap trace` 也支持这三个参数。单次最多 100 个值，每个最多 19 位。只提供 `-shard-values` 会显示分组和条件。结合源码推断的十进制前缀、加减偏移、配置键前缀和 JSON 字段，可以将每组值对应到物理表。仅支持能追溯到单个 IN 条件的这类模型查询。
+
+例如，某服务取订单号前三位减 200，将结果与配置中的 `zone` 匹配，再读取 `relation`。本地映射文件可以这样写，模块名和命名空间需与下游源码一致。每次使用同一环境的映射。
+
+```json
+{
+  "module": "example.org/orders",
+  "namespace": "eu",
+  "configurations": {
+    "routing.a": "{\"zone\":1,\"relation\":\"orders_1\"}",
+    "routing.b": "{\"zone\":2,\"relation\":\"orders_2\"}"
+  }
+}
+```
+
+多个来源可用 `{"sources":[...]}` 包装。Apollo 方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
 
 ### 在自己的项目中追踪
 

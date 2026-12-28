@@ -373,3 +373,26 @@
   text-wrap: balance;
   word-break: normal;
 }
+#trace .shardLookup {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #eef4ff;
+  grid-template-columns: minmax(0, 1fr);
+}
+#trace .shardLookup :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid #ced9ed;
+  border-radius: 6px;
+  background: white;
+}
+#trace .shardLookup output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+#trace .shardLookup output:empty { display: none; }

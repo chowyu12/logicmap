@@ -13,6 +13,9 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	ShardSource               string `json:",omitempty"`
+	Shard                     bool   `json:",omitempty"`
+	shard                     *shardRule
 	Alternatives              bool     `json:",omitempty"`
 	Instance                  string   `json:",omitempty"`
 	Engine                    string   `json:",omitempty"`
@@ -48,7 +51,9 @@ func (q *DatabaseQuery) Sections() []QuerySection {
 		add(q.Operation+"表", q.Tables)
 		add("写入列", q.Writes)
 	} else {
-		if q.Alternatives {
+		if q.Shard {
+			add("按分组选表（静态推断）", q.Tables)
+		} else if q.Alternatives {
 			add("候选主表（按条件选择）", q.Tables)
 		} else {
 			add("查询表", q.Tables)
@@ -101,6 +106,8 @@ func (q *DatabaseQuery) summary() string {
 			s += "，" + strings.TrimSuffix(strings.ReplaceAll(q.Filters[0], "`", ""), " = ?") + " 条件"
 		}
 		s += "，仅取一条"
+	} else if strings.HasPrefix(q.Pagination, "行数上限为") {
+		s += "，" + q.Pagination
 	} else if q.Pagination != "" {
 		s += "，支持分页"
 	}
@@ -395,10 +402,44 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 			edges := b.calls[edge.From][helper.Lparen]
 			if len(edges) == 1 {
 				q.addConditions(b, edges[0].To, m.src.unit)
+				if q.shard != nil {
+					fn := b.methods[edges[0].To]
+					q.helperSelection(fn, caller, helper)
+					j := 0
+					for _, p := range fn.decl.Type.Params.List {
+						for _, name := range p.Names {
+							if j < len(helper.Args) {
+								for k, v := range q.Filters {
+									if strings.HasSuffix(v, " · 属于"+name.Name) {
+										q.Filters[k] = strings.TrimSuffix(v, name.Name) + caller.src.text(helper.Args[j])
+									}
+								}
+							}
+							j++
+						}
+					}
+				}
 			}
 		}
 	}
 	values := map[string]ast.Expr{}
+	for _, arg := range call.Args {
+		if _, ok := arg.(*ast.Ident); !ok {
+			continue
+		}
+		_, expr := (redisScope{m: caller}).resolve(arg)
+		obj, ok := bare(expr).(*ast.CompositeLit)
+		if !ok || shortName(obj.Type) != "SelectFromWhere" {
+			continue
+		}
+		q.conditionsAt(b, edge.From, m.src.unit, obj)
+		for _, item := range obj.Elts {
+			if kv, ok := item.(*ast.KeyValueExpr); ok {
+				values[ident(kv.Key)] = kv.Value
+			}
+		}
+		q.evidence(caller, obj, "本次查询条件")
+	}
 	ast.Inspect(call, func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
 			values[ident(kv.Key)] = kv.Value
@@ -443,7 +484,7 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 			q.evidence(m, assignments[orderKey], "默认排序")
 		}
 	}
-	if limitKey != "" {
+	if q.Pagination == "" && limitKey != "" {
 		size := shortName(values[limitKey])
 		page := shortName(values[pageKey])
 		var defaults []string
@@ -477,14 +518,57 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 	}
 	if n := assignments[limitKey]; n != nil && m.src.text(n) == "1" {
 		q.Pagination = "仅取一条"
-	} else if !q.Count && values[limitKey] == nil && assignments[limitKey] == nil && values[pageKey] == nil {
+	} else if q.shard == nil && !q.Count && values[limitKey] == nil && assignments[limitKey] == nil && values[pageKey] == nil {
 		q.Pagination = ""
 	}
+	if size, ok := values["Size"].(*ast.CallExpr); ok && len(size.Args) == 1 {
+		count := size
+		if inner, ok := size.Args[0].(*ast.CallExpr); ok {
+			count = inner
+		}
+		if ident(count.Fun) == "len" && len(count.Args) == 1 {
+			q.Pagination = "行数上限为 " + caller.src.text(count.Args[0]) + " 的元素个数"
+		}
+	}
+	if q.shard != nil {
+		for _, e := range b.graph.Edges {
+			if e.From == edge.From && e.pos < call.Lparen && cacheMissGuard(caller, e.pos, call.Lparen) {
+				fn := b.methods[e.To]
+				ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
+					if c, ok := n.(*ast.CallExpr); ok && shortName(c.Fun) == "MGet" {
+						q.Rules = append(q.Rules, "缓存分支 · 批量读取后，仅未取到有效值的集合非空时查表")
+						q.evidence(fn, c, "批量读取缓存")
+					}
+					return true
+				})
+			}
+		}
+	}
+	b.describeShard(q, edge.From, q.shard)
+	if strings.HasPrefix(q.Pagination, "行数上限为") {
+		for i, filter := range q.Filters {
+			if col, arg, ok := strings.Cut(filter, " · 属于"); ok {
+				scope := "本批"
+				if q.Shard {
+					scope = "当前分组"
+				}
+				q.Filters[i] = col + " IN (" + arg + ") · 仅查询" + scope + "传入的值"
+			}
+		}
+	}
 	q.response(b.graph.API)
+	if q.Shard && len(q.Columns) > 0 {
+		for _, name := range q.Columns {
+			q.references = append(q.references, columnRef{name, "读取列"})
+		}
+		return q
+	}
 	if explicit := values[projectionKey]; explicit != nil {
 		if cols := lit(explicit); cols != "" {
 			q.Columns = strings.Split(cols, ",")
-			for _, name := range q.Columns {
+			for i, name := range q.Columns {
+				name = strings.TrimSpace(name)
+				q.Columns[i] = name
 				q.references = append(q.references, columnRef{name, "读取列"})
 			}
 		}
@@ -539,6 +623,9 @@ func normField(s string) string { return strings.ToLower(strings.ReplaceAll(s, "
 // Resolve comparison constants from the model's declarations. The helper's
 // parameter position binds a column literal to its actual operator(s).
 func (q *DatabaseQuery) addConditions(b *flowBuilder, id int, model *unit) {
+	q.conditionsAt(b, id, model, b.methods[id].decl.Body)
+}
+func (q *DatabaseQuery) conditionsAt(b *flowBuilder, id int, model *unit, root ast.Node) {
 	m := b.methods[id]
 	ops := map[string]string{"=": "等于", ">=": "大于等于", "<=": "小于等于", ">": "大于", "<": "小于", "!=": "不等于", "like": "模糊匹配", "in": "属于"}
 	constants := map[string]string{}
@@ -563,7 +650,7 @@ func (q *DatabaseQuery) addConditions(b *flowBuilder, id int, model *unit) {
 	before := len(q.Filters)
 	// Bind literal column/value pairs, including conditions built by ranging
 	// over a slice of field descriptors. Require the loop to consume the key.
-	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+	ast.Inspect(root, func(n ast.Node) bool {
 		add := func(key, val, op string) {
 			if key != "" && val != "" {
 				q.Filters = append(q.Filters, key+" · "+op+val)
@@ -634,7 +721,7 @@ func (q *DatabaseQuery) addConditions(b *flowBuilder, id int, model *unit) {
 	})
 	guards := b.omittedValues()
 	hasRange := false
-	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+	ast.Inspect(root, func(n ast.Node) bool {
 		c, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -994,6 +1081,9 @@ func (b *flowBuilder) bindModelTable(q *DatabaseQuery, id int, call *ast.CallExp
 			table := strings.Trim(lit(arg), "`")
 			if table == "" {
 				table = "动态表"
+				if arg != nil {
+					q.shard = b.shardSource(id, arg)
+				}
 				if field, ok := arg.(*ast.SelectorExpr); ok && arg.Pos() >= ctor.Pos() && arg.End() <= ctor.End() {
 					table += "（按 " + caller.src.text(field) + " 选择）"
 				}

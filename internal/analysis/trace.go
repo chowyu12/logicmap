@@ -15,18 +15,20 @@ import (
 )
 
 type TraceOptions struct {
-	upstream          bool
-	LiveProfile       string
-	live              *liveRun
-	HTTPConfig        string
-	routes            *routeSnapshot
-	FetchDeps         bool
-	Logic             bool
-	CacheSource       bool
-	HTTPMethod, URL   string
-	Repo              int
-	Func, File        string
-	Root, Line, Depth int
+	ShardValues, ShardProfile, ShardConfig string
+	shards                                 *shardLookup
+	upstream                               bool
+	LiveProfile                            string
+	live                                   *liveRun
+	HTTPConfig                             string
+	routes                                 *routeSnapshot
+	FetchDeps                              bool
+	Logic                                  bool
+	CacheSource                            bool
+	HTTPMethod, URL                        string
+	Repo                                   int
+	Func, File                             string
+	Root, Line, Depth                      int
 }
 type Location struct {
 	Root, Repo int

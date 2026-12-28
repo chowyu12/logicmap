@@ -37,6 +37,7 @@ type liveService struct {
 	Apollo                              liveQuery
 }
 type liveProfile struct {
+	Shards              *liveQuery
 	Upstreams           *liveQuery
 	Discovery           *discoveryRules
 	GatewayFallback     *liveQuery

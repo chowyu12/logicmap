@@ -138,6 +138,9 @@ func fetchVersion(ctx context.Context, key string) (string, error) {
 }
 
 func Trace(paths []string, o TraceOptions) (CallGraph, error) {
+	if err := o.initShards(); err != nil {
+		return CallGraph{}, err
+	}
 	if o.LiveProfile != "" {
 		if o.HTTPConfig != "" {
 			return CallGraph{}, errors.New("实时追踪和离线快照不能同时启用")

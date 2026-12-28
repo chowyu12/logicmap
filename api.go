@@ -39,10 +39,13 @@ func apiCommand(args []string, w io.Writer) error {
 	jsonMode := flags.Bool("json", false, "输出 JSON")
 	var rpc string
 	var format flowFormat
-	var httpConfig, live string
+	var httpConfig, live, shardValues, shardProfile, shardConfig string
 	var fetch, cacheSource, logic, flow bool
 	depth := 32
 	if op == "trace" {
+		flags.StringVar(&shardValues, "shard-values", "", "进入分表分支的数字串，逗号分隔")
+		flags.StringVar(&shardConfig, "shard-config", "", "本地分表映射文件")
+		flags.StringVar(&shardProfile, "shard-profile", "", "仅查询 Apollo 分表映射的本机配置名")
 		format.bind(flags)
 		flags.StringVar(&live, "live", "", "实时追踪配置名称")
 		flags.StringVar(&httpConfig, "http-config", "", "HTTP 路由与部署快照文件")
@@ -91,7 +94,7 @@ func apiCommand(args []string, w io.Writer) error {
 		if *jsonMode && rpc != "" {
 			return fmt.Errorf("-rpc 和 -json 请分别使用")
 		}
-		g, err := analysis.Trace(paths, analysis.TraceOptions{LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
+		g, err := analysis.Trace(paths, analysis.TraceOptions{ShardConfig: shardConfig, ShardValues: shardValues, ShardProfile: shardProfile, LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
 		}
