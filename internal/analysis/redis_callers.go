@@ -182,7 +182,7 @@ func (s redisScope) key(e ast.Expr, d int) keyPattern {
 			left, right := s.key(x.X, d+1), s.key(x.Y, d+1)
 			// A runtime base field does not make a separately known route dynamic.
 			if s.state != nil && s.state.http && len(left) == 2 && left[0] == "" && left[1] == "" && len(right) > 0 && strings.HasPrefix(right[0], "/") {
-				if field, ok := x.X.(*ast.SelectorExpr); ok && strings.HasSuffix(strings.ToLower(field.Sel.Name), "url") && s.m.src.imports[ident(field.X)] == "" {
+				if field, ok := x.X.(*ast.SelectorExpr); ok && (strings.HasSuffix(strings.ToLower(field.Sel.Name), "url") || strings.HasSuffix(strings.ToLower(field.Sel.Name), "endpoint")) && s.m.src.imports[ident(field.X)] == "" {
 					left = keyPattern{baseMarker + "field:" + field.Sel.Name + "\x00"}
 				}
 			}

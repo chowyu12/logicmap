@@ -256,3 +256,47 @@ func TestHTTPDynamicURLPreservesSiblingRPC(t *testing.T) {
 		t.Fatal(g.Flow.Nodes)
 	}
 }
+
+func TestHTTPAddressesOnly(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{
+		"go.mod":                  "module demo.org/client",
+		"config/application.yaml": "api:\n  base: https://example.org/v1\n",
+		"web.go": `package client
+ import "net/http"
+ type Config struct{Endpoint string;Settings map[string]string}
+ func initConfig(c *Config){
+ c.Settings=client.GetConfig("application")
+ c.Endpoint,ok=c.Settings["api.base"]
+ }
+ func Process(){
+ http.Get(c.Endpoint+"/orders?token=private")
+ http.Get(c.Endpoint+"/orders")
+ http.Post(c.Endpoint+"/orders","",nil)
+ http.Get("https://cdn.example.org/file#example")
+ }
+ func register(r Router){r.GET("/orders",Downstream)}
+ func Downstream(){db.Query("select id from orders")}
+ `})
+	g, err := Trace([]string{root}, TraceOptions{Root: -1, Depth: 16, Logic: true, HTTPAddressesOnly: true, Func: "Process"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []HTTPAddress{{"GET", "https://example.org/v1/orders", 2}, {"POST", "https://example.org/v1/orders", 1}, {"GET", "https://cdn.example.org/file", 1}}
+	if !slices.Equal(g.HTTPAddresses, expected) {
+		t.Fatal(g.HTTPAddresses)
+	}
+	for _, n := range g.Flow.Nodes {
+		if n.HTTP != nil || n.Database != nil || n.Resource != nil && n.Resource.HTTP != nil {
+			t.Fatal(n)
+		}
+	}
+}
+
+func TestHTTPBaseExcludesCredentials(t *testing.T) {
+	for _, raw := range []string{"https://guest:password@example.org", "https://example.org?secret=value", "https://example.org#private", "https://${HOST}"} {
+		if httpBase(raw) != "" {
+			t.Fatal("unsafe HTTP base")
+		}
+	}
+}

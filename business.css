@@ -353,15 +353,16 @@
   min-width: 0;
 }
 #trace .serviceOverview .bizNode {
-  width: 180px;
+  width: 212px;
   min-height: 0;
-  padding: 7px 10px;
+  padding: 9px 12px;
   border-radius: 9px;
   overflow-wrap: anywhere;
 }
 .serviceOverview .bizNode b {
-  font-size: 13px;
-  line-height: 1.35;
+  display: block;
+  font-size: 14px;
+  line-height: 1.45;
 }
 .serviceOverview .workflowLane strong {
   position: relative;

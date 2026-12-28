@@ -575,6 +575,8 @@ CLI 和 App 共用同一套判断规则。分析器从当前代码块中查找�
 
 App 在识别出多下游服务或存在跨服务并发任务时默认打开「服务总览」。单个下游也可手动切换。沿紫色实线进入下游，沿绿色虚线回到调用方的下一步。串行调用依次衔接，独立的并发任务从同一个节点分出，在匹配的等待点汇合。判断分支和候选实现不代表并发。点击节点查看证据，切换回「业务阶段」可继续查看数据库、Redis 和业务细节。
 
+工作区中同一服务有多份源码时，服务总览会合并实现、分支和访问证据一致的候选路径。节点标注来源数量，点击可核对文件和行号。查询不同表或处理逻辑不同的路径仍分开展示。这个合并仅影响总览，调用树保留各个候选实现。
+
 ```sh
 ./bin/logicmap api trace GET /reports -flow-services ./gateway ./service
 ./bin/logicmap api trace GET /reports -flow-services -flow-html ./gateway ./service > services.html
@@ -644,20 +646,16 @@ App 的阶段图借鉴 Archify 工作流的泳道、分支连线和选中路径�
 - 调用树标记「Go 缓存」，节点详情显示模块名、版本和源码。缓存不会增加工作区 HTTP 入口。CLI 的 JSON 用 `Repositories[].Cached` 标记缓存来源，默认不附源码，使用 `-json -cache-source` 可附带缓存中命中的函数源码。
 - 缓存版本只是静态分析依据，未必等于线上部署版本。分析器递归读取缓存模块自身的导入和 `go.mod`，优先匹配该模块声明的版本，跳过适用的 `replace`。追踪入口时，如果间接依赖的指定版本不可用，只有入口模块明确导入同一包的较新版本时，才使用该版本作为候选。不会从缓存中任取最新版本。可直接添加目标源码目录后重新追踪。若缓存仅有客户端和契约，仍需服务注册和实现源码才能继续向下追踪。
 
-### 从外部 HTTP 追到接口实现和数据表
+### 列出外部 HTTP 地址
 
-在 App 中选择包含调用方、HTTP 服务端和共享模型的父目录，或把这些仓库作为多个目录加入工作区。打开入口 API 的「服务总览」，沿 HTTP 调用箭头进入「HTTP 实现」，展开「实现依据」和数据库查询核对控制器、方法、表名和调用路径。两个业务分支即使使用同一路径，也分别保留调用与返回。
+默认追踪到 HTTP 请求地址为止。App 在调用链顶部提供「HTTP 地址」，按请求方法和地址去重，重复项显示出现次数。CLI 用 `-http` 单独列出地址，可搭配 `-json` 查看次数。完整调用图的 `-logic -json` 输出包含 `HTTPAddresses`。
 
 ```sh
-./bin/logicmap api trace POST /reports -flow-services -flow-html ./gateway ./downstream ./shared > report.html
-./bin/logicmap api trace POST /reports -db ./gateway ./downstream ./shared
-./bin/logicmap api trace POST /reports -logic -json ./gateway ./downstream ./shared |
-  jq '.ServiceFlow.Nodes[]? | select(.HTTP) | {ServiceLane, HTTP, Accesses}'
+./bin/logicmap api trace POST /reports -http ./workspace
+./bin/logicmap trace -func BuildReport -http -json ./workspace
 ```
 
-- Go 按方法与静态路径匹配已注册接口，再追踪函数、gRPC 和数据库操作。PHP 支持由模块配置、控制器和动作组成的约定路由，沿类引用、继承、模型表名、关联表和部分 SQL 读取追踪。对于 PHP 封装中的配置默认路径，还可接续一层 Go 接口。
-- 结果是源码候选。可识别的基址配置项会随节点展示。网关重写、运行时配置、动态 SQL 和动态分派可能改变结果。多个匹配不合并表，未命中时保留请求证据。分析不执行 PHP 或访问业务接口。
-- CLI 的 `-db` 汇总访问，JSON 的 `HTTP.Steps` 提供实现位置，`Accesses[].Database.Path` 保留从入口到查询的路径。服务端源码需要加入工作区，下面的依赖下载只补 Go 模块。
+能从本地配置确认基址时显示 URL。只有配置键时显示 `${配置键}/路径`，地址完全由运行时提供时标注未确定。列表省略查询串和片段，不访问目标地址，也不按路径查找服务端实现或数据表。
 
 ### 实时追踪 Kubernetes、Apollo 和网关
 

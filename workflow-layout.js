@@ -213,7 +213,8 @@ export function workflowLayout(graph, nodes, edges, compact = false) {
     const w = Math.min(190, label.length * 13 + 16);
     const sx = points[points.length - 3].x;
     const departing =
-      long && e.Transfer && Math.abs(points[2].x - a.x) > w + 12;
+      long && (e.Transfer || e.Label === "是" || e.Label === "否") &&
+      Math.abs(points[2].x - a.x) > w + 12;
     return {
       points,
       label,

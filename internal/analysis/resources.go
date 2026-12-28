@@ -11,6 +11,8 @@ import (
 // Resource is a source-backed client boundary. Key is an expression if its
 // value depends on input. Never evaluate code or include a write payload.
 type Resource struct {
+	Address                     string `json:",omitempty"`
+	origin                      string
 	Instance                    string `json:",omitempty"`
 	switchKey, switchWant       string
 	Host                        string `json:",omitempty"`
@@ -33,6 +35,9 @@ func (r Resource) summary() string {
 		return action + " · " + strings.TrimPrefix(r.Key, "&")
 	}
 	if r.System == "HTTP" {
+		if r.Address != "" {
+			return "请求外部 HTTP 服务 · " + r.Operation + " " + r.Address
+		}
 		address := r.Key
 		if address == "" {
 			address = r.BaseKey

@@ -98,6 +98,7 @@ func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
 			return a.Resource != nil && projected[site{a.Function, a.Line, a.Text}]
 		})
 	}
+	w.mergeAlternatives()
 	return &w.BusinessFlow
 }
 func (w *serviceWalk) add(i int, at ast.Node, kind, text string, next int) int {
@@ -155,6 +156,9 @@ func (w *serviceWalk) invoke(i int, c *ast.CallExpr, next int) int {
 		}
 		if edge.RPC == "" {
 			start = w.method(edge.To, next)
+			if start != next && start > 0 && w.Nodes[start-1].Kind == "判断" {
+				w.Nodes[start-1].serviceCall = w.methods[i].src.text(c)
+			}
 		} else {
 			note := w.versionNote
 			w.versionNote = ""
@@ -291,7 +295,7 @@ func (w *serviceWalk) statement(i int, s ast.Stmt, next, ret int) int {
 		}
 		if yes != no {
 			frame := flowFrame{flowBuilder: w.flowBuilder, id: i, logicReader: logicReader{f: w.methods[i].src}, names: map[string]string{}}
-			head := w.add(i, x.Cond, "判断", frame.phrase(x.Cond), 0)
+			head := w.add(i, x.Cond, "判断", frame.decision(x.Cond), 0)
 			w.link(head, yes, "是")
 			w.link(head, no, "否")
 			next = head
@@ -532,7 +536,7 @@ func (w *serviceWalk) block(i int, list []ast.Stmt, next, ret int) int {
 				title := fmt.Sprintf("L%d · %s", w.methods[i].src.line(tasks[k]), strings.Join(names, "、"))
 				if guard := guards[tasks[k]]; guard != nil {
 					frame := flowFrame{flowBuilder: w.flowBuilder, id: i, logicReader: logicReader{f: w.methods[i].src}, names: map[string]string{}}
-					condition := frame.phrase(guard)
+					condition := frame.decision(guard)
 					title += " · 条件：" + condition
 					choice := w.add(i, guard, "判断", condition, 0)
 					w.link(choice, id, "是")

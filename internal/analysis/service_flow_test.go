@@ -98,3 +98,56 @@ func TestParallelClientBoundaries(t *testing.T) {
 		t.Fatalf("clients=%d lines=%v tasks=%d calls=%d", clients, lines, tasks, calls)
 	}
 }
+
+func TestReadableServiceConditions(t *testing.T) {
+	roots, o := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"ui.go": `package web
+ func LookUp(){
+ if result.GetOrderId()!=req.OrderId{return}
+ if name==""{return}
+ if mockData=="true" && !req.GetCacheOnly(){return}
+ if req.GetCacheOnly(){return}
+ if len(rows)==0{enqueue(req);return}
+ if stale{enqueue(req)}
+ }
+ func enqueue(req Request){if disabled{return};Direct()}
+ `})
+	o.Func = "LookUp"
+	o.Logic = true
+	g, err := Trace(roots, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for _, n := range g.ServiceFlow.Nodes {
+		seen[n.Text]++
+	}
+	for _, label := range []string{"结果的订单编号与请求值不一致", "名称为空", "已启用模拟数据且不限于缓存", "仅使用缓存", "未查到记录"} {
+		if seen[label] != 1 {
+			t.Fatal(label, seen)
+		}
+	}
+	calls := 0
+	for _, n := range g.ServiceFlow.Nodes {
+		if n.RPC != "" {
+			calls++
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls, seen)
+	}
+}
+
+func TestServiceCandidatesRetainDifferentAccesses(t *testing.T) {
+	// Same service and method label with different table evidence must not merge.
+	w := serviceWalk{flowBuilder: &flowBuilder{methods: []*method{{}}}}
+	a := FlowNode{Kind: "下游处理", Text: "Read", Accesses: []FlowNode{{Database: &DatabaseQuery{Tables: []string{"orders"}}}}}
+	b := a
+	b.Accesses = []FlowNode{{Database: &DatabaseQuery{Tables: []string{"audit"}}}}
+	if w.sameServiceStep(a, b) {
+		t.Fatal("lost distinct database branch")
+	}
+	if !w.sameServiceStep(a, a) {
+		t.Fatal("same query did not match")
+	}
+}

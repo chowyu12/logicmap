@@ -16,7 +16,7 @@ logicmap api callers -func Name -ai sql -ai-path N [-ai-preview] [目录 ...]
 logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
-logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
+logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -http | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
 logicmap api callers -apollo 配置项或前缀* [-namespace 命名空间] [-config-env 环境] [-json | -flow-html] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json | -flow-html] [目录 ...]
 logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N] [-sql-table 表名]) [-json | -flow-html] [目录 ...]`
@@ -80,6 +80,9 @@ func apiCommand(args []string, w io.Writer) error {
 	}
 	paths := flags.Args()
 	if op == "trace" {
+		if format.http && (live != "" || httpConfig != "" || flow) {
+			return fmt.Errorf("-http 仅用于本地地址列表，不能与 -flow、-live 或 -http-config 同用")
+		}
 		if format.services && (format.full || format.core || format.db) {
 			return fmt.Errorf("-flow-services 不能与 -flow-core、-flow-full 或 -db 同用")
 		}
@@ -92,7 +95,7 @@ func apiCommand(args []string, w io.Writer) error {
 		if format.html && (format.full || *jsonMode) {
 			return fmt.Errorf("-flow-html 不能与 -json 或 -flow-full 同用")
 		}
-		flow = flow || format.full || format.core || format.html || format.db || format.services
+		flow = flow || format.http || format.full || format.core || format.html || format.db || format.services
 		if flow && rpc != "" {
 			return fmt.Errorf("-flow 不能与 -rpc 同用")
 		}
@@ -105,7 +108,7 @@ func apiCommand(args []string, w io.Writer) error {
 			}
 			logic = true
 		}
-		g, err := analysis.Trace(paths, analysis.TraceOptions{ShardConfig: shardConfig, ShardValues: shardValues, ShardProfile: shardProfile, LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
+		g, err := analysis.Trace(paths, analysis.TraceOptions{HTTPAddressesOnly: live == "" && httpConfig == "", ShardConfig: shardConfig, ShardValues: shardValues, ShardProfile: shardProfile, LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
 		}

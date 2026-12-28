@@ -39,7 +39,7 @@ function renderWorkflow() {
         card.style.borderColor = "#d99840";
         card.style.background = "#fff5e2";
       }
-      card.style.width = "180px";
+      card.style.width = "212px";
       card.style.padding = "7px 10px";
     }
     card.append(

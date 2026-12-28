@@ -42,6 +42,9 @@ func trace(args []string, w io.Writer) error {
 	if *jsonMode && *rpc != "" {
 		return fmt.Errorf("-rpc 用于文本路径，-json 输出完整调用图，请分别使用")
 	}
+	if format.http && (o.LiveProfile != "" || o.HTTPConfig != "" || *flow) {
+		return fmt.Errorf("-http 仅用于本地地址列表，不能与 -flow、-live 或 -http-config 同用")
+	}
 	if format.services && (format.full || format.core || format.db) {
 		return fmt.Errorf("-flow-services 不能与 -flow-core、-flow-full 或 -db 同用")
 	}
@@ -54,10 +57,11 @@ func trace(args []string, w io.Writer) error {
 	if format.html && (format.full || *jsonMode) {
 		return fmt.Errorf("-flow-html 不能与 -json 或 -flow-full 同用")
 	}
-	*flow = *flow || format.full || format.core || format.html || format.db || format.services
+	*flow = *flow || format.http || format.full || format.core || format.html || format.db || format.services
 	if *flow && *rpc != "" {
 		return fmt.Errorf("-flow 不能与 -rpc 同用")
 	}
+	o.HTTPAddressesOnly = o.LiveProfile == "" && o.HTTPConfig == ""
 	o.Logic = o.Logic || *flow
 	g, err := analysis.Trace(flags.Args(), o)
 	if err != nil {

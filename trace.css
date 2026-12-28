@@ -344,3 +344,25 @@ body:has(#trace:not(:empty)) #project {
 .infraReport summary { color: #2753c1; cursor: pointer; font-weight: 600; }
 .infraReport div { border-top: 1px solid #d9e4f7; margin-top: 8px; padding-top: 8px; }
 .infraReport code, .infraReport small { display: block; margin-top: 4px; }
+
+#http-addresses {
+  width: min(760px, 90vw);
+  max-height: 70vh;
+  padding: 18px 22px;
+  border: 1px solid #dbe4f2;
+  border-radius: 14px;
+  color: #243454;
+  box-shadow: 0 12px 44px #19366526;
+}
+#http-addresses::backdrop { background: #12254a22; }
+#http-addresses > div {
+  display: grid;
+  grid-template-columns: 58px 1fr auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 12px 0;
+  border-bottom: 1px solid #e6edf6;
+  font-size: 13px;
+}
+#http-addresses code { overflow-wrap: anywhere; user-select: text; }
+#trace #http-addresses b { color: #315dd7; max-width: none; }

@@ -124,6 +124,10 @@ func (b *flowBuilder) resolveHTTP() {
 	if h == nil {
 		return
 	}
+	if h.r.config.HTTPAddressesOnly {
+		b.addressList(h.config)
+		return
+	}
 	if live := h.r.config.live; live != nil {
 		live.summary.Requests = nil
 		if live.profile.Discovery != nil {

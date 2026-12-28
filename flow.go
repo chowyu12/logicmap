@@ -85,6 +85,9 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 			} else if n.Callee != "" {
 				label = n.ServiceLane + " → " + n.Callee + " · " + n.RPC + " · " + label
 			}
+			if n.RPC != "" && len(n.Sources) > 1 {
+				label += fmt.Sprintf(" · %d 处来源", len(n.Sources))
+			}
 			if len(n.Steps) > 0 {
 				label = fmt.Sprintf("阶段 %d · %s", n.ID, label)
 			}
@@ -135,9 +138,10 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 	return err
 }
 
-type flowFormat struct{ full, core, html, db, services bool }
+type flowFormat struct{ http, full, core, html, db, services bool }
 
 func (f *flowFormat) bind(flags *flag.FlagSet) {
+	flags.BoolVar(&f.http, "http", false, "仅列出 HTTP 请求方法和地址，合并重复项")
 	flags.BoolVar(&f.db, "db", false, "输出数据库及外部资源访问报告，可与 -json 同用")
 	flags.BoolVar(&f.services, "flow-services", false, "服务总览，显示串行、并发与返回路径")
 	flags.BoolVar(&f.core, "flow-core", false, "展开业务阶段，保留核心步骤")
@@ -183,6 +187,7 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 <nav>{{range .Nodes}}{{if .Callee}}<a href="#s{{.ID}}">{{.ServiceLane}} → {{.Callee}} · {{if .RPC}}{{.RPC}}{{else}}{{.Text}}{{end}}</a> {{end}}{{end}}</nav><section id="viewport"><div id="diagram" data-overview="{{.Overview}}"><svg id="routes" width="0" height="0"><defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#8294ad"/></marker></defs></svg></div></section>
 {{range .Nodes}}<article id="s{{.ID}}" data-text="{{.Text}}{{if .HTTP}} · 数据访问 {{len .Accesses}} 项{{else}}{{range .Accesses}} · {{.Text}}{{end}}{{end}}" data-service="{{.ServiceLane}}" data-role="{{.Lane}}" data-kind="{{.Kind}}" data-external="{{if or .Resource .Database}}true{{else}}false{{end}}" data-candidate="{{.Candidate}}"><small>阶段 {{.ID}} · {{.Lane}} · {{.Kind}} · L{{.Line}}{{if gt .EndLine .Line}}–{{.EndLine}}{{end}}{{if .Candidate}} · 候选{{end}}</small><h3>{{if .Callee}}{{.ServiceLane}} → {{.Callee}} · {{if .RPC}}{{.RPC}}{{else}}{{.Text}}{{end}} · {{end}}{{.Text}}</h3>
 {{with queryLines .}}<div class="queryFacts">{{range .}}<div>{{.}}</div>{{end}}</div>{{end}}
+{{with .Sources}}<details><summary>已合并 {{len .}} 处相同路径</summary>{{range .}}<p>{{.Path}} · L{{.Line}}</p>{{end}}</details>{{end}}
 {{with .Registry}}<p>gRPC 注册名 · {{.}}</p>{{end}}{{with .Deployment}}<p>{{.}}</p>{{end}}{{with .HTTP}}<p>{{.Note}}</p><details><summary>HTTP 实现依据</summary><ol>{{range .Steps}}<li>{{.Name}} · {{.Path}} L{{.Line}}</li>{{end}}</ol></details>{{end}}
 {{range .Accesses}}<details open><summary>{{.Text}} · L{{.Line}}</summary>
  {{with .Database}}{{range .Sections}}<details><summary>{{.Title}} · {{len .Lines}}</summary><ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{end}}
@@ -201,6 +206,25 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 }
 
 func (f flowFormat) output(w io.Writer, g analysis.CallGraph, flow, jsonMode bool, rpc string) error {
+	if f.http {
+		if f.services || f.db || f.html || f.full || f.core || g.Live != nil {
+			return fmt.Errorf("-http 请单独使用，可搭配 -json")
+		}
+		if jsonMode {
+			if g.HTTPAddresses == nil {
+				g.HTTPAddresses = []analysis.HTTPAddress{}
+			}
+			return json.NewEncoder(w).Encode(g.HTTPAddresses)
+		}
+		if len(g.HTTPAddresses) == 0 {
+			fmt.Fprintln(w, "未识别到外部 HTTP 地址")
+		}
+		for _, a := range g.HTTPAddresses {
+			fmt.Fprintln(w, a.Method, a.Address)
+		}
+		return nil
+	}
+
 	for _, d := range g.Downloads {
 		status := "已下载"
 		if d.Error != "" {

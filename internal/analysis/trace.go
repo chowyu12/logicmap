@@ -15,6 +15,7 @@ import (
 )
 
 type TraceOptions struct {
+	HTTPAddressesOnly                      bool
 	ShardValues, ShardProfile, ShardConfig string
 	shards                                 *shardLookup
 	upstream                               bool
@@ -51,6 +52,7 @@ type Gap struct {
 	Name, Reason string
 }
 type CallGraph struct {
+	HTTPAddresses  []HTTPAddress    `json:",omitempty"`
 	Framework      []InfraBinding   `json:",omitempty"`
 	Live           *LiveSummary     `json:",omitempty"`
 	MissingModules []string         `json:",omitempty"`
@@ -73,6 +75,7 @@ type CallGraph struct {
 	Truncated      bool
 }
 type unit struct {
+	importPath      string
 	moduleRoot      string
 	cacheDir        string
 	cacheKey        string
@@ -145,7 +148,7 @@ func (r *resolver) collect(root, repo int, rel, pkg string, data []byte, file *a
 	key := fmt.Sprintf("%d/%s:%s", root, path.Dir(rel), file.Name.Name)
 	u := r.dirs[key]
 	if u == nil {
-		u = &unit{root: root, repo: repo, name: file.Name.Name}
+		u = &unit{root: root, repo: repo, name: file.Name.Name, importPath: pkg}
 		r.dirs[key] = u
 		if pkg != "" {
 			r.packages[pkg] = append(r.packages[pkg], u)
@@ -708,6 +711,9 @@ func traceIndexed(ws Workspace, r *resolver, o TraceOptions, nested bool) (CallG
 	if o.Logic {
 		graph.overview()
 		graph.Flow = buildFlow(&graph, queue, r)
+		if o.HTTPAddressesOnly && graph.Flow != nil {
+			graph.collectAddresses()
+		}
 	}
 	return graph, nil
 }

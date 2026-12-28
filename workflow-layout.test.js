@@ -236,3 +236,17 @@ test("parallel requests to the same service share rows with their own receivers"
       boxes[3].y < boxes[6].y,
   );
 });
+
+test("early exit labels stay at the condition instead of stacking at a shared return", () => {
+  const nodes = ["判断", "判断", "处理", "结束"].map((Kind, i) => ({
+    ID: i + 1, Kind, ServiceLane: "entry",
+  }));
+  const cards = nodes.map((_, i) => ({width: 212, height: 60, x: 0, y: i}));
+  const edges = [
+    {From: 1, To: 4, Label: "是"}, {From: 1, To: 2, Label: "否"},
+    {From: 2, To: 4, Label: "是"}, {From: 2, To: 3, Label: "否"},
+  ];
+  const {paths} = workflowLayout({node: id=>cards[id-1]}, nodes, edges, true);
+  assert.ok(paths[0].y < paths[2].y);
+  assert.ok(Math.abs(paths[0].x - paths[1].x) > paths[0].width);
+});

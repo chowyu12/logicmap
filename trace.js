@@ -121,6 +121,7 @@ function frameworkReport(bindings) {
     <small>注入　${esc(d.Init.Path)} · L${d.Init.Line}</small></div>`).join("")}</details>`;
 }
 function resourceReport(r) {
+  if (r.System === "HTTP" && r.Address) return `<div class="dbReport"><code>${esc(r.Operation)} ${esc(r.Address)}</code></div>`;
   return `<div class="dbReport"><strong>${esc(r.System)} · ${esc(r.Operation)}</strong>
  ${r.Instance ? `<p>实例　${esc(r.Instance)}</p>` : ""}
  ${httpEvidence(r.HTTP)}
@@ -246,6 +247,7 @@ async function resolveShard(button, entry, updateLocal) {
   }
 }
 function render(g, entry, restore) {
+  const addresses = g.HTTPAddresses || [];
   const httpNodes = g.ServiceFlow?.Nodes.filter((n) => n.HTTP) || [];
   const observed = httpNodes.filter((n) => (n.Hits ?? n.HTTP?.Route?.Hits) > 0).length;
   const missing = g.MissingModules || [],
@@ -433,7 +435,8 @@ function render(g, entry, restore) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${g.API ? "<button data-ai>AI 分析</button>" : ""}${fetchButton}<button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${addresses.length ? `<button popovertarget="http-addresses">HTTP 地址 · ${addresses.length}</button>
+ <div id="http-addresses" popover><strong>HTTP 地址 · ${addresses.length}</strong>${addresses.map(a=>`<div><b>${esc(a.Method)}</b><code>${esc(a.Address)}</code>${a.Count>1?`<small>× ${a.Count}</small>`:""}</div>`).join("")}</div>` : ""}${g.API ? "<button data-ai>AI 分析</button>" : ""}${fetchButton}<button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -525,6 +528,7 @@ function render(g, entry, restore) {
             panel.insertAdjacentHTML(
               "afterbegin",
               `<div class="flowTitle ${flowHue(item.Kind)}"><span>${item.Steps ? "阶段 " + item.StageID : "步骤 " + (item.CoreID || item.ID)} · ${esc(item.Kind)} · L${item.Line}${item.Candidate ? " · 候选" : ""}</span><b>${esc(item.Text)}</b>${item.ServiceLane ? `<small>${esc(item.ServiceLane)}${item.Callee ? " → " + esc(item.Callee) + " · " + esc(item.RPC || item.Text) : ""}</small>` : ""}
+         ${item.Sources?.length ? `<details><summary>已合并 ${item.Sources.length} 处相同路径</summary>${item.Sources.map(loc=>`<p>${where(loc)}</p>`).join("")}</details>` : ""}
          ${item.Registry ? `<small>gRPC 注册名 · ${esc(item.Registry)}</small>` : ""}
          ${item.Deployment ? `<small>版本依据 · ${esc(item.Deployment)}</small>` : ""}
          ${httpEvidence(item.HTTP)}

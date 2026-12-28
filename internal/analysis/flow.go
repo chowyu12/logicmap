@@ -22,6 +22,8 @@ type BusinessFlow struct {
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
 type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
+	serviceCall                 string
+	Sources                     []Location      `json:",omitempty"`
 	Registry                    string          `json:",omitempty"`
 	Deployment                  string          `json:",omitempty"`
 	HTTP                        *HTTPResolution `json:",omitempty"`
@@ -968,6 +970,9 @@ func (b *flowFrame) test(s *ast.IfStmt, e ast.Expr, text string, yes, no int) in
 	}
 	if label := errorCategory(e); label != "" {
 		text = label
+	}
+	if text == b.phrase(e) {
+		text = b.decision(e)
 	}
 	choice := b.node(e, "判断", text, 0)
 	if x, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && isErrorGuard(x) {

@@ -402,6 +402,9 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 					r.Key = u.EscapedPath()
 					if u.User == nil {
 						r.Host = u.Host
+						if u.Scheme != "" {
+							r.origin = u.Scheme + "://" + u.Host
+						}
 						if r.Host == "" && !r.endpoint && r.BaseKey == "" && r.BaseField == "" {
 							if sel, ok := c.Fun.(*ast.SelectorExpr); ok && verbName(sel.Sel.Name) != "" {
 								r.Host = clientOrigin(s, sel.X, 0)
@@ -412,8 +415,9 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 					r.Dynamic = true
 				}
 				if old := b.resources[site]; old != nil {
-					if old.System == "HTTP" && (old.Operation != verb || old.Host != r.Host || old.Key != r.Key || old.BaseKey != r.BaseKey || old.BaseField != r.BaseField) {
+					if old.System == "HTTP" && (old.Operation != verb || old.Host != r.Host || old.origin != r.origin || old.Key != r.Key || old.BaseKey != r.BaseKey || old.BaseField != r.BaseField) {
 						old.Host = ""
+						old.origin = ""
 						old.Key = ""
 						old.BaseKey = ""
 						old.BaseField = ""
