@@ -1,3 +1,4 @@
+import { openAI } from "./ai.js";
 import { invoke } from "@tauri-apps/api/core";
 import "./callers.css";
 import "./caller-flow.css";
@@ -127,7 +128,12 @@ function render(report, body, onConfig) {
     const graph = document.createElement("div");
     body.append(graph, list);
     body.scrollTop = 0;
-    mountCallerFlow(graph, report);
+    mountCallerFlow(graph, report, (p, number) =>
+      openAI({
+        method: p.Method, url: p.Path, repo: p.Repo, name: fn.Name,
+        index: fn.Root, path: fn.Path, line: fn.Line, number,
+      }, p.Query.SQL),
+    );
   }
 }
 export function openCallers(initial = {}) {

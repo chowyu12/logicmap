@@ -11,7 +11,9 @@ import (
 	"github.com/chowyu12/logicmap/internal/analysis"
 )
 
-const apiUsage = `logicmap api list [-json] [-repo N] [目录 ...]
+const apiUsage = `logicmap api trace METHOD /path -ai flow|gaps|ask|impact [-question 问题] [-ai-preview] [-ai-provider codex|openai] [-ai-model 模型] [目录 ...]
+logicmap api callers -func Name -ai sql -ai-path N [-ai-preview] [目录 ...]
+logicmap api list [-json] [-repo N] [目录 ...]
 logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
 logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
@@ -43,7 +45,9 @@ func apiCommand(args []string, w io.Writer) error {
 	var httpConfig, live, shardValues, shardProfile, shardConfig string
 	var fetch, cacheSource, logic, flow bool
 	depth := 32
+	var ai aiOptions
 	if op == "trace" {
+		ai.bind(flags)
 		flags.StringVar(&shardValues, "shard-values", "", "进入分表分支的数字串，逗号分隔")
 		flags.StringVar(&shardConfig, "shard-config", "", "本地分表映射文件")
 		flags.StringVar(&shardProfile, "shard-profile", "", "只读获取 Apollo 分表映射的本机配置名（config:环境 仅看本地配置，auto 自动发现，auto:环境 指定环境，direct:名称 直连）")
@@ -95,9 +99,22 @@ func apiCommand(args []string, w io.Writer) error {
 		if *jsonMode && rpc != "" {
 			return fmt.Errorf("-rpc 和 -json 请分别使用")
 		}
+		if ai.mode != "" {
+			if !oneOf(ai.mode, "flow", "gaps", "ask", "impact") || live != "" || fetch || httpConfig != "" || shardConfig != "" || shardProfile != "" || shardValues != "" || flow || rpc != "" {
+				return fmt.Errorf("AI 仅支持独立的本地源码分析")
+			}
+			logic = true
+		}
 		g, err := analysis.Trace(paths, analysis.TraceOptions{ShardConfig: shardConfig, ShardValues: shardValues, ShardProfile: shardProfile, LiveProfile: live, HTTPConfig: httpConfig, FetchDeps: fetch, Logic: logic || flow, CacheSource: cacheSource, HTTPMethod: pos[0], URL: pos[1], Repo: *repo, Root: -1, Depth: depth})
 		if err != nil {
 			return err
+		}
+		if ai.mode != "" {
+			c, err := analysis.TraceContext(paths, g, ai.mode, ai.question)
+			if err != nil {
+				return err
+			}
+			return ai.run(w, c, *jsonMode)
 		}
 		return format.output(w, g, flow, *jsonMode, rpc)
 	}
@@ -175,6 +192,8 @@ func printAPI(w io.Writer, a analysis.API, detail bool) {
 
 func callers(args []string, w io.Writer) error {
 	flags := flag.NewFlagSet("api callers", flag.ContinueOnError)
+	var ai aiOptions
+	ai.bind(flags)
 	var o analysis.TraceOptions
 	flags.StringVar(&o.Func, "func", "", "函数名，可带接收者")
 	flags.StringVar(&o.File, "file", "", "相对根目录的文件路径")
@@ -217,6 +236,9 @@ func callers(args []string, w io.Writer) error {
 			nr++
 		}
 	})
+	if ai.mode != "" && (ai.mode != "sql" || o.Func == "" || *flowHTML || redis.Source != "" || nr > 0 || apollo.Key != "" || db.Table != "" || *rpc != "") {
+		return fmt.Errorf("AI SQL 请指定 -func 和 -ai-path，仅读取本地源码")
+	}
 	if apollo.Key != "" || apollo.Namespace != "" {
 		if nr != 0 || redis.Source != "" || db.Table != "" || db.Column != "" || db.Access != "" || *rpc != "" || o.Func != "" || o.File != "" || o.Line != 0 || o.Root != -1 {
 			return fmt.Errorf("Apollo 反查只能指定一种目标，仅读取本地配置")
@@ -246,6 +268,13 @@ func callers(args []string, w io.Writer) error {
 		if !g.SelectTableGroup(*sqlTable) {
 			return fmt.Errorf("未匹配到 SQL 表组 %q", *sqlTable)
 		}
+	}
+	if ai.mode != "" {
+		c, err := analysis.SQLContext(flags.Args(), g, ai.index)
+		if err != nil {
+			return err
+		}
+		return ai.run(w, c, *jsonMode)
 	}
 	if *flowHTML {
 		return writeCallerHTML(w, g)
@@ -297,6 +326,7 @@ func callers(args []string, w io.Writer) error {
 		for _, group := range g.TableGroups {
 			fmt.Fprintf(w, "\n## %s · %d 个 API · %d 条路径\n", group.Table, group.Routes, len(group.Paths))
 			for _, index := range group.Paths {
+				fmt.Fprintf(w, "\n路径 %d · -ai-path %d\n", index+1, index+1)
 				printCallerPath(w, g, g.Matches[index])
 			}
 		}
@@ -396,7 +426,12 @@ func printCallerPath(w io.Writer, g analysis.CallerReport, p analysis.CallerPath
 		for _, ev := range q.Evidence {
 			fmt.Fprintf(w, "    %s · [%d] %s:%d\n", ev.Name, ev.Root, ev.Path, ev.Line)
 		}
-		if q.SQL != "" {
+		if len(q.Branches) > 0 {
+			fmt.Fprintln(w, "  ", q.SQLKind)
+			for i, branch := range q.Branches {
+				fmt.Fprintf(w, "  分支 %d · %s · %s\n%s\n", i+1, branch.Guard, strings.Join(branch.Tables, "、"), branch.SQL)
+			}
+		} else if q.SQL != "" {
 			fmt.Fprintf(w, "  %s\n%s\n", q.SQLKind, q.SQL)
 		}
 	}

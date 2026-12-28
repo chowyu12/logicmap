@@ -13,6 +13,7 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	Branches   []SQLBranch `json:",omitempty"`
 	defaultAnd bool
 	SQL        string `json:",omitempty"`
 	sqlFrom    string

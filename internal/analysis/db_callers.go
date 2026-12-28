@@ -91,6 +91,9 @@ func (s sqlScope) value(e ast.Expr, depth int) string {
 		}
 		return next(s.u.globals[v.Name].expr)
 	case *ast.SelectorExpr:
+		if val, ok := s.locals[ident(v.X)+"."+v.Sel.Name]; ok {
+			return val
+		}
 		if s.recv != "" && ident(v.X) == s.recv {
 			return s.fieldsByName[v.Sel.Name]
 		}

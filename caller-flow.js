@@ -83,6 +83,7 @@ function operationRow(p, report) {
     const source = [title, sourceFile(p.Nodes.at(-1), report)];
     const resource = tables.join(" · ") || "表名未确认";
     const subtitle = [
+      q.Branches?.length && q.Branches.length + " 个 SQL 分支",
       q.SQLKind,
       q.Columns?.length && q.Columns.length + " 个查询字段",
       q.Filters?.length && q.Filters.length + " 条筛选描述",
@@ -366,7 +367,7 @@ export function callerGraph(paths, report = {}) {
   };
 }
 
-export function mountCallerFlow(root, report) {
+export function mountCallerFlow(root, report, analyzeSQL) {
   const groups = report.TableGroups || [];
   let group = groups[0];
   const loadGraph = () =>
@@ -422,12 +423,54 @@ export function mountCallerFlow(root, report) {
     zoom = 0,
     graph,
     selected = null;
+  const ids = new Map(report.Matches.map((p, i) => [p, i + 1]));
+  function analyzePaths(parent, paths) {
+    if (!analyzeSQL || !report.Function || !paths?.length) return;
+    const control = add(parent, "div", "am-ai", "");
+    const picker = add(control, "select", "", "");
+    picker.setAttribute("aria-label", "选择 AI 分析路径");
+    for (const p of paths) {
+      const last = p.Nodes.at(-2);
+      add(picker, "option", "", "#" + ids.get(p) + " · " + p.Path +
+        " · " + (last?.Name || "") + " L" + (p.Edges.at(-1)?.Line || ""));
+    }
+    const button = add(control, "button", "", "AI 解读 SQL");
+    button.type = "button";
+    button.onclick = () => {
+      const p = paths[picker.selectedIndex];
+      analyzeSQL(p, ids.get(p));
+    };
+  }
   function showQuery(parent, q) {
     for (const line of q.FlowLines || [])
       add(parent, "div", "am-query-line", line);
     if (q.SQL) {
       add(parent, "strong", "am-sql-label", q.SQLKind);
-      add(parent, "pre", "am-sql", q.SQL);
+      if (!q.Branches?.length) add(parent, "pre", "am-sql", q.SQL);
+      else
+        q.Branches.forEach((branch, i) => {
+          const panel = add(parent, "details", "am-branch", "");
+          panel.open = !group || branch.Tables.includes(group.Table);
+          add(
+            panel,
+            "summary",
+            "",
+            "分支 " +
+              (i + 1) +
+              " · " +
+              (branch.Guard || "候选") +
+              " · " +
+              branch.Tables.join("、"),
+          );
+          if (branch.Filters?.length)
+            add(
+              panel,
+              "div",
+              "am-query-line",
+              "筛选 · " + branch.Filters.join("、"),
+            );
+          add(panel, "pre", "am-sql", branch.SQL);
+        });
     }
   }
   if (group) {
@@ -505,6 +548,12 @@ export function mountCallerFlow(root, report) {
       );
       d.ontoggle = () => {
         if (!d.open || d.childElementCount > 1) return;
+        if (analyzeSQL && p.Query && report.Function) {
+          const number = ids.get(p);
+          const button = add(d, "button", "", "AI 解读 SQL · 路径 " + number);
+          button.type = "button";
+          button.onclick = () => analyzeSQL(p, number);
+        }
         if (p.Registration)
           add(d, "p", "", "路由注册 · " + where(p.Registration));
         p.Nodes.forEach((n, i) => {
@@ -688,7 +737,8 @@ export function mountCallerFlow(root, report) {
       for (const row of rows) {
         const id = JSON.stringify([row.query.SQL, row.details]);
         if (!variants.has(id))
-          variants.set(id, { query: row.query, routes: new Set() });
+          variants.set(id, { query: row.query, routes: new Set(), paths: [] });
+        variants.get(id).paths.push(...row.paths);
         variants.get(id).routes.add(row.route);
       }
       add(
@@ -724,6 +774,7 @@ export function mountCallerFlow(root, report) {
             item.open = variants.size === 1;
             if (v.routes.size > 1)
               add(item, "div", "am-query-line", [...v.routes].join("、"));
+            analyzePaths(item, v.paths);
             showQuery(item, v.query);
           }
         };

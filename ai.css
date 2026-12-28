@@ -1,0 +1,145 @@
+dialog.lm-ai {
+  width: min(810px, 92vw);
+  height: min(790px, 88vh);
+  padding: 0;
+  border: 1px solid #d9e2f3;
+  border-radius: 16px;
+  color: #182843;
+  background: #fff;
+  box-shadow: 0 20px 80px #15295536;
+  font: 14px/1.6 system-ui;
+  overflow: hidden;
+}
+.lm-ai[open] {
+  display: flex;
+  flex-direction: column;
+}
+.lm-ai::backdrop {
+  background: #12274650;
+}
+.lm-ai header,
+.lm-ai footer,
+.lm-ai section > div {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.lm-ai header,
+.lm-ai footer,
+.lm-ai section {
+  padding: 14px 21px;
+}
+.lm-ai header {
+  border-bottom: 1px solid #e4eafa;
+}
+.lm-ai header strong {
+  font-size: 17px;
+}
+.lm-ai header span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lm-ai footer {
+  border-top: 1px solid #d8e2f1;
+}
+.lm-ai footer label {
+  margin-right: auto;
+}
+.lm-ai button,
+.lm-ai input:not([type="checkbox"]),
+.lm-ai select,
+.lm-ai textarea {
+  padding: 8px 11px;
+  border: 1px solid #d7dfed;
+  border-radius: 8px;
+  background: white;
+  color: #263752;
+  font: inherit;
+}
+.lm-ai button.primary {
+  background: #355efa;
+  color: white;
+}
+.lm-ai button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.lm-ai section > div > * {
+  flex: auto;
+  min-width: 0;
+}
+.lm-ai textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+}
+.lm-ai small {
+  display: block;
+  color: #617390;
+  font-size: 12px;
+  margin-top: 7px;
+}
+.lm-answer {
+  flex: 1;
+  overflow: auto;
+  padding: 20px 24px;
+  background: #f5f8ff;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.lm-answer article {
+  border-left: 3px solid #667fee;
+  margin: 13px 0;
+  background: white;
+  padding: 14px 18px;
+  border-radius: 6px;
+}
+.lm-answer article b {
+  color: #2649b9;
+}
+.lm-answer p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.lm-answer summary {
+  font-size: 12px;
+  cursor: pointer;
+  color: #526886;
+  padding: 5px 0;
+}
+.lm-answer pre {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  background: #eef3fa;
+  color: #1c324b;
+  padding: 12px;
+  border-radius: 7px;
+}
+.lm-answer aside {
+  color: #815113;
+  background: #fff4df;
+  padding: 14px;
+  border-radius: 7px;
+}
+.am-ai {
+  display: flex;
+  gap: 8px;
+  margin: 7px 0;
+}
+.am-ai select {
+  min-width: 0;
+  max-width: 70%;
+  flex: 1;
+}
+.am-ai button {
+  color: #2854cf;
+  background: #e8efff;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  cursor: pointer;
+}

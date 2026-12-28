@@ -348,6 +348,79 @@ async fn api_callers(
         _ => Err("请选择 gRPC 方法或函数".into()),
     }
 }
+#[tauri::command]
+async fn ai_analysis(
+    state: tauri::State<'_, Roots>,
+    mode: String,
+    provider: String,
+    model: String,
+    question: String,
+    preview: bool,
+    check: String,
+    refresh: bool,
+    method: String,
+    url: String,
+    repo: usize,
+    name: Option<String>,
+    index: Option<usize>,
+    path: Option<String>,
+    line: Option<usize>,
+    number: Option<usize>,
+) -> Result<String, String> {
+    let roots = state.0.lock().unwrap().clone();
+    if roots.is_empty()
+        || (!preview && check.len() != 64)
+        || !matches!(provider.as_str(), "codex" | "openai")
+    {
+        return Err("请重新预览当前工作区".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec![
+            "api",
+            if mode == "sql" { "callers" } else { "trace" },
+            "-json",
+            "-ai",
+            &mode,
+            "-ai-provider",
+            &provider,
+            "-ai-model",
+            &model,
+            "-question",
+            &question,
+        ];
+        if preview {
+            args.push("-ai-preview")
+        } else {
+            args.extend(["-ai-check", &check])
+        }
+        if refresh {
+            args.push("-ai-refresh")
+        }
+        if mode == "sql" {
+            if let (Some(func), Some(root), Some(file), Some(decl), Some(id)) =
+                (name, index, path, line, number)
+            {
+                let (r, l, n) = (root.to_string(), decl.to_string(), id.to_string());
+                args.extend([
+                    "-func", &func, "-file", &file, "-root", &r, "-line", &l, "-ai-path", &n,
+                ]);
+                return run(&args, &roots);
+            }
+        } else if matches!(mode.as_str(), "flow" | "gaps" | "ask" | "impact")
+            && url.starts_with('/')
+            && !method.is_empty()
+            && method.chars().all(|x| x.is_ascii_uppercase())
+        {
+            let repo = repo.to_string();
+            args.extend(["-repo", &repo, &method, &url]);
+            return run(&args, &roots);
+        }
+        Err("请重新选择分析目标".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Roots::default())
@@ -357,6 +430,7 @@ fn main() {
             analyze_file,
             trace_calls,
             trace_api,
+            ai_analysis,
             pick_config,
             redis_callers,
             apollo_callers,

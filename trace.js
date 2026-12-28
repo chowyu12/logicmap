@@ -1,3 +1,4 @@
+import { openAI } from "./ai.js";
 import { stageView } from "./stage-view.js";
 import { businessChart, flowHue } from "./business.js";
 import { openCallers } from "./callers.js";
@@ -50,7 +51,7 @@ window.addEventListener(
   "keydown",
   (e) => {
     if (
-      !layer.querySelector("dialog[open]") &&
+      !document.querySelector("dialog[open]") &&
       !document.getElementById("callers") &&
       e.key === "Escape" &&
       layer.childElementCount
@@ -432,7 +433,7 @@ function render(g, entry, restore) {
   let trail = [],
     active = 0,
     all = !rpc.length;
-  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${fetchButton}<button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
+  layer.innerHTML = `<header><strong>调用链</strong><b>${esc(g.API ? g.API.Method + " " + g.API.Path : nodes[0].Name)}</b><small>${services.size ? services.size + " 个服务 · " : ""}${nodes.length} 个函数 · ${rpc.length} 条 gRPC 连线${httpNodes.length ? " · HTTP " + httpNodes.length + (observed ? " · 网关已观测 " + observed : " 条候选") : ""}${g.Truncated ? " · 已截断" : ""}</small>${g.API ? "<button data-ai>AI 分析</button>" : ""}${fetchButton}<button data-routes title="${esc(routeFile || "导入本地 JSON 或 YAML 配置与网关快照")}">${routeFile ? "取消部署快照" : "导入路由快照"}</button><button data-close>← 返回${g.API ? "API 详情" : "函数图"}</button></header>
  <div class="traceLayout"><div class="traceMenu"><div class="tabs"><button data-mode="rpc">gRPC · ${rpc.length}</button><button data-mode="all">全部调用</button></div><input placeholder="搜索服务、方法或仓库" aria-label="搜索调用链"><div id="targets"></div></div>
  <div class="tracePath"><div class="panelTitle"><div class="tabs"><button data-view="flow">业务流程</button><button data-view="logic">实现逻辑</button><button data-view="tree">调用树</button><button data-view="path">选中路径</button></div><small title="修改源码后，请在工作区刷新索引">静态推断 · 随索引刷新</small></div><div id="steps"></div></div>
  <div id="evidence"></div></div>`;
@@ -679,6 +680,7 @@ function render(g, entry, restore) {
     if (!b) return;
     const d = b.dataset;
     if ("close" in d) return close();
+    if ("ai" in d) return openAI({method:g.API.Method,url:g.API.Path,repo:g.API.Repo});
     if ("apolloReverse" in d) {
       const [namespace, apollo] = b.closest(".shardLookup").dataset.source.split(" / ");
       return openCallers({ apollo, namespace, env: restore?.env });

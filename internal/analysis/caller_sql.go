@@ -148,6 +148,11 @@ func (out *CallerReport) sqlPaths(apis []API, entries map[Location]*method, inco
 				}
 			}
 		}
+		if q == nil || len(q.Tables) == 0 {
+			if recovered := s.recoverSQL(tail, slot); recovered != nil {
+				q = recovered
+			}
+		}
 		if q == nil {
 			q = &DatabaseQuery{}
 		}
@@ -247,6 +252,27 @@ func (s *sqlTrace) resolveQuery(tail []arc, slot int) (*DatabaseQuery, bool) {
 		}
 		params = next
 	}
+	if name := ident(arg); name != "" && strings.Contains(body, "switch") {
+		for _, stmt := range m.decl.Body.List {
+			if stmt.Pos() >= c.Pos() {
+				break
+			}
+			if sw, ok := stmt.(*ast.SwitchStmt); ok {
+				assigned := false
+				ast.Inspect(sw, func(n ast.Node) bool {
+					if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == 1 && ident(a.Lhs[0]) == name {
+						assigned = true
+					}
+					return !assigned
+				})
+				if assigned {
+					if branches := s.recoverSQL(tail, slot); branches != nil && len(branches.Branches) > 1 {
+						return branches, false
+					}
+				}
+			}
+		}
+	}
 	text := s.argument(m, c, arg, params)
 	q := parsedCallerSQL(text)
 	if q != nil {
@@ -279,6 +305,16 @@ func (s *sqlTrace) resolveQuery(tail []arc, slot int) (*DatabaseQuery, bool) {
 			}
 		}
 		return nil, false
+	}
+	if len(tail) == 1 {
+		if x, ok := bare(arg).(*ast.Ident); ok {
+			if builder, index := infraResult(m, x); builder != nil && index > 0 && len(s.calls[s.ids[m]][builder.Lparen]) == 1 {
+				return nil, true
+			}
+		}
+	}
+	if len(tail) == 1 && m.decl.Recv != nil && strings.Contains(body, ".table") && s.scope(s.ids[m]).fieldsByName["table"] == "" {
+		return nil, true
 	}
 	if len(tail) < 4 && hasStringParam(tail[0].from) {
 		return nil, true
