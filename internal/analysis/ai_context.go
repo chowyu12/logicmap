@@ -26,6 +26,7 @@ type AIEvidence struct {
 	Site, Kind, Text string
 }
 type AIContext struct {
+	local    *sqlLocal
 	Target   string
 	Evidence []AIEvidence
 	Partial  bool
@@ -206,6 +207,7 @@ func SQLContext(paths []string, g CallerReport, index int) (AIContext, error) {
 	n := p.Nodes[last]
 	n.Line = p.Edges[last].Line
 	s.query(n, p.Query)
+	s.local = sqlLocalContext(s, g, index-1)
 	for i := last; i >= max(0, last-2); i-- {
 		s.source(p.Nodes[i], p.Edges[i].Line, 65)
 	}

@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"fmt"
 	"go/ast"
 	"slices"
 	"strings"
@@ -208,6 +209,17 @@ func (f sqlFrame) optionsQuery(arg ast.Expr, tail []arc) *DatabaseQuery {
 		return nil
 	}
 	q.evidence(fn, c, "传入查询表和选项")
+	// Preserve only the argument proven to reach the builder's table slot.
+	if len(tail) > 1 && len(q.Tables) == 1 && ident(c.Args[0]) != "" {
+		if site := f.call(tail[len(tail)-2]); site != nil {
+			for j, x := range site.Args {
+				if arg, ok := x.(*ast.Ident); ok && sqlParameter(fn, j) == ident(c.Args[0]) {
+					q.tableArg = arg.Name
+					q.tablePos = j + 1
+				}
+			}
+		}
+	}
 	var suffix string
 	for _, e := range opts.Elts {
 		kv, ok := e.(*ast.KeyValueExpr)
@@ -332,6 +344,14 @@ func (f sqlFrame) fields(q *DatabaseQuery, root ast.Node, u *unit, depth int) {
 				if !slices.Contains(q.Filters, filter) {
 					q.Filters = append(q.Filters, filter)
 					q.evidence(m, x, "候选筛选条件")
+					if q.filterGuard == nil {
+						q.filterGuard = make(map[string]string)
+					}
+					at := fmt.Sprintf("%s:%d", m.src.path, m.src.line(x))
+					if when := predicateGuard(m, x); when != "" {
+						at = when + " · " + at
+					}
+					q.filterGuard[filter] = at
 				}
 				return false
 			}

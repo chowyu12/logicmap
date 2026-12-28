@@ -75,27 +75,7 @@ func queryTemplate(q *DatabaseQuery) {
 	} else if len(q.Tables) > 1 && q.sqlFrom == "" {
 		text += "\n/* 关联表候选: " + strings.Join(q.Tables[1:], ", ") + " */"
 	}
-	var predicates []string
-	for _, filter := range q.Filters {
-		field, op, ok := strings.Cut(filter, " · ")
-		if !ok || !sqlColumn.MatchString(field) {
-			continue
-		}
-		if strings.Contains(op, "第 1 项为起点，第 2 项为终点，包含边界") {
-			predicates = append(predicates, field+" BETWEEN ? AND ?")
-			continue
-		}
-		if strings.HasPrefix(op, "按条件传入") {
-			predicates = append(predicates, field+" {{比较符}} ?")
-			continue
-		}
-		for _, pair := range [][2]string{{"等于", "= ?"}, {"大于等于", ">= ?"}, {"小于等于", "<= ?"}, {"大于", "> ?"}, {"小于", "< ?"}, {"不等于", "<> ?"}, {"属于", "IN (?)"}, {"模糊匹配", "LIKE ?"}} {
-			if strings.HasPrefix(op, pair[0]) {
-				predicates = append(predicates, field+" "+pair[1])
-				break
-			}
-		}
-	}
+	predicates := sqlPredicates(q.Filters)
 	// Render a bindable example only when every predicate can be represented
 	// and the model defines how to combine them. Validate the final syntax.
 	if len(predicates) > 0 && len(predicates) == len(q.Filters) && len(q.Tables) == 1 && !q.Shard && !q.Alternatives && q.sqlFrom == "" && q.defaultAnd && len(q.Columns) > 0 && !strings.Contains(cols, "{{") {
@@ -161,4 +141,29 @@ func (out *CallerReport) SelectTableGroup(name string) bool {
 		return true
 	}
 	return false
+}
+
+func sqlPredicates(filters []string) []string {
+	var predicates []string
+	for _, filter := range filters {
+		field, op, ok := strings.Cut(filter, " · ")
+		if !ok || !sqlColumn.MatchString(field) {
+			continue
+		}
+		if strings.Contains(op, "第 1 项为起点，第 2 项为终点，包含边界") {
+			predicates = append(predicates, field+" BETWEEN ? AND ?")
+			continue
+		}
+		if strings.HasPrefix(op, "按条件传入") {
+			predicates = append(predicates, field+" {{比较符}} ?")
+			continue
+		}
+		for _, pair := range [][2]string{{"等于", "= ?"}, {"大于等于", ">= ?"}, {"小于等于", "<= ?"}, {"大于", "> ?"}, {"小于", "< ?"}, {"不等于", "<> ?"}, {"属于", "IN (?)"}, {"模糊匹配", "LIKE ?"}} {
+			if strings.HasPrefix(op, pair[0]) {
+				predicates = append(predicates, field+" "+pair[1])
+				break
+			}
+		}
+	}
+	return predicates
 }

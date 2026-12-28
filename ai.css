@@ -143,3 +143,31 @@ dialog.lm-ai {
   padding: 5px 10px;
   cursor: pointer;
 }
+.lm-recovery {
+  margin: 12px 0;
+  background: #f0f6ff;
+  border: 1px solid #d8e8ff;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.lm-recovery strong {
+  color: #1a517e;
+}
+.lm-recovery > details {
+  border-top: 1px solid #d6e3f7;
+  margin-top: 8px;
+  padding-top: 4px;
+}
+.lm-recovery summary {
+  color: #274f9a;
+  font-size: 13px;
+}
+.lm-recovery details details div {
+  padding: 5px 8px;
+  background: #fff;
+  border-bottom: 1px solid #e8edf6;
+}
+.lm-recovery pre {
+  background: white;
+}

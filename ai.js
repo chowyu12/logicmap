@@ -13,6 +13,32 @@ function evidence(parent, ev) {
   add(item, "summary", "#" + ev.ID + " · " + ev.Kind + "　" + ev.Site);
   add(item, "pre", ev.Text);
 }
+function recoveredQuery(parent, recovery) {
+  const panel = add(parent, "div", "");
+  panel.className = "lm-recovery";
+  add(panel, "strong", "上下文还原 · " + recovery.Kind);
+  add(panel, "p", recovery.Note);
+  for (const path of recovery.Paths) {
+    const group = add(panel, "details", "");
+    add(group, "summary", "#" + path.Index + " · " + path.Guard);
+    group.open = recovery.Paths.length === 1;
+    add(group, "small", path.Site);
+    add(group, "p", "涉及表　" + path.Tables.join("、"));
+    for (const [label, values] of [
+      ["字段与表达式", path.Columns],
+      ["筛选候选和触发条件", path.Filters],
+    ]) {
+      if (!values?.length) continue;
+      const fold = add(group, "details", "");
+      add(fold, "summary", label + " · " + values.length);
+      for (const value of values) add(fold, "div", value);
+    }
+    const query = add(group, "details", "");
+    add(query, "summary", "查看还原 SQL 模板");
+    add(query, "pre", path.SQL);
+  }
+}
+
 function showResult(body, report) {
   const { Input, Answer, Cached } = report;
   body.replaceChildren();
@@ -38,7 +64,12 @@ function showResult(body, report) {
       const block = add(body, "article", "");
       add(block, "b", String(i + 1).padStart(2, "0") + "　" + it.Title);
       add(block, "p", it.Detail);
-      if (it.SQL) add(block, "pre", it.SQL);
+      if (it.Recovery) {
+        recoveredQuery(block, it.Recovery);
+        const original = add(block, "details", "");
+        add(original, "summary", "对照 AI 原始片段");
+        add(original, "pre", it.SQL);
+      } else if (it.SQL) add(block, "pre", it.SQL);
       if (it.Warning) add(block, "aside", it.Warning);
       for (const ref of it.Refs) evidence(block, Input.Evidence[ref - 1]);
     });
