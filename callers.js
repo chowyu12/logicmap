@@ -13,12 +13,19 @@ function render(report, body, onConfig) {
   const target = report.Database;
   const redis = report.Redis;
   const apollo = report.Apollo;
-  const operation = (a) => a.Query ? (a.Query.Operation || "SELECT") : "配置读取";
-  const configHop = (a) => `<div class="hop apolloHop"><b>配置依赖 · ${esc(a.Namespace)} / ${esc(a.Key)}</b>
+  const operation = (a) =>
+    a.Query ? a.Query.Operation || "SELECT" : "配置读取";
+  const configHop = (
+    a,
+  ) => `<div class="hop apolloHop"><b>配置依赖 · ${esc(a.Namespace)} / ${esc(a.Key)}</b>
     <p>${esc(a.Read)}</p><small>${esc(a.Source)} · 使用于 ${where(a.Site)}</small></div>`;
-  const queryHop = (db) => `<div class="hop"><b>${esc(db.Operation || "SELECT")} · ${esc(db.Instance || "数据库")} · ${esc(db.Tables.join("、"))}</b>
-    ${db.FlowLines.map(line => `<p>${esc(line)}</p>`).join("")}
-    ${db.Evidence.filter(n => n.Name === "执行查询" || n.Name === "执行 SQL").map(n => `<small>${esc(n.Name)} · ${where(n)}</small>`).join("")}</div>`;
+  const queryHop = (
+    db,
+  ) => `<div class="hop"><b>${esc(db.Operation || "SELECT")} · ${esc(db.Instance || "数据库")} · ${esc(db.Tables.join("、"))}</b>
+    ${db.FlowLines.map((line) => `<p>${esc(line)}</p>`).join("")}
+    ${db.Evidence.filter((n) => n.Name === "执行查询" || n.Name === "执行 SQL")
+      .map((n) => `<small>${esc(n.Name)} · ${where(n)}</small>`)
+      .join("")}</div>`;
   const where = (n) => esc(Roots[n.Root] + "/" + n.Path + ":" + n.Line);
   const steps = (p) =>
     p.Nodes.map((n, i) => {
@@ -57,49 +64,66 @@ function render(report, body, onConfig) {
       body.append(line);
     }
   }
-  for (const p of Matches) {
-    const a = p.Access;
-    const r = p.Redis;
-    const action = r
-      ? (r.Read ? (r.Write ? "读写" : "读取") : "写入") +
-        " · " +
-        esc(r.Operation)
-      : "";
-    const detail = r
-      ? esc(r.Key) +
-        " · " +
-        esc(r.Expiry) +
-        (r.TTL ? "（" + esc(r.TTL) + "）" : "")
-      : "";
-    const repo = Repositories[p.Repo];
-    const item = document.createElement("details");
-    item.innerHTML = `<summary>${p.Apollo ? `<b>${esc(operation(p.Apollo))} · ${esc(p.Apollo.Namespace)}</b>　` : ""}${r ? "<b>" + action + "</b>　" : ""}${a ? `<b>${a.Read ? (a.Write ? "读写" : "读") : "写"} · ${esc(a.Operation)}</b> ${esc(a.Roles.join("、"))}　` : ""}<b>${esc(p.Method)}</b> ${esc(p.Path)} ${p.Candidate ? "<em>候选</em>" : ""}${r ? "<small>" + detail + "</small>" : ""}<small>${esc(Roots[repo.Root] + (repo.Path === "." ? "" : "/" + repo.Path))} · ${p.Edges.length} 次调用</small></summary>`;
-    item.ontoggle = () => {
-      if (!item.open) return;
-      item.ontoggle = null;
-      item.insertAdjacentHTML(
-        "beforeend",
-        (p.Registration
-          ? "<small>路由注册 · " + where(p.Registration) + "</small>"
-          : "") +
-          steps(p) +
-          (p.Apollo?.Query ? queryHop(p.Apollo.Query) : "") +
-          (r
-            ? `<div class="hop"><b>Redis · ${action}</b><p>${detail}</p>${r.Evidence ? "<p>" + esc(r.Evidence) + "</p>" : ""}<small>调用位置 · ${where(r.Site)}</small>${(r.Clients || []).map((n) => "<small>客户端实现参考 · " + esc(n.Name) + " · " + where(n) + "</small>").join("")}</div>`
+  function buildList(container) {
+    for (const p of Matches) {
+      const a = p.Access;
+      const r = p.Redis;
+      const action = r
+        ? (r.Read ? (r.Write ? "读写" : "读取") : "写入") +
+          " · " +
+          esc(r.Operation)
+        : "";
+      const detail = r
+        ? esc(r.Key) +
+          " · " +
+          esc(r.Expiry) +
+          (r.TTL ? "（" + esc(r.TTL) + "）" : "")
+        : "";
+      const repo = Repositories[p.Repo];
+      const item = document.createElement("details");
+      item.innerHTML = `<summary>${p.Apollo ? `<b>${esc(operation(p.Apollo))} · ${esc(p.Apollo.Namespace)}</b>　` : ""}${r ? "<b>" + action + "</b>　" : ""}${a ? `<b>${a.Read ? (a.Write ? "读写" : "读") : "写"} · ${esc(a.Operation)}</b> ${esc(a.Roles.join("、"))}　` : ""}<b>${esc(p.Method)}</b> ${esc(p.Path)} ${p.Candidate ? "<em>候选</em>" : ""}${r ? "<small>" + detail + "</small>" : ""}<small>${esc(Roots[repo.Root] + (repo.Path === "." ? "" : "/" + repo.Path))} · ${p.Edges.length} 次调用</small></summary>`;
+      item.ontoggle = () => {
+        if (!item.open) return;
+        item.ontoggle = null;
+        item.insertAdjacentHTML(
+          "beforeend",
+          (p.Registration
+            ? "<small>路由注册 · " + where(p.Registration) + "</small>"
             : "") +
-          (a
-            ? `<div class="hop"><b>${esc(a.Operation)} · ${esc(target.Table)} · ${esc(a.Roles.join("、"))}</b><small>SQL 调用点 · ${where(a.Site)}</small></div>`
-            : ""),
-      );
-    };
-    body.append(item);
-    item.open = Matches.length === 1;
+            steps(p) +
+            (p.Apollo?.Query ? queryHop(p.Apollo.Query) : "") +
+            (p.Query
+              ? queryHop({
+                  ...p.Query,
+                  Tables: p.Query.Tables || ["表名未确认"],
+                }) +
+                (p.Query.SQL
+                  ? `<strong>${esc(p.Query.SQLKind)}</strong><pre class="am-sql">${esc(p.Query.SQL)}</pre>`
+                  : "")
+              : "") +
+            (r
+              ? `<div class="hop"><b>Redis · ${action}</b><p>${detail}</p>${r.Evidence ? "<p>" + esc(r.Evidence) + "</p>" : ""}<small>调用位置 · ${where(r.Site)}</small>${(r.Clients || []).map((n) => "<small>客户端实现参考 · " + esc(n.Name) + " · " + where(n) + "</small>").join("")}</div>`
+              : "") +
+            (a
+              ? `<div class="hop"><b>${esc(a.Operation)} · ${esc(target.Table)} · ${esc(a.Roles.join("、"))}</b><small>SQL 调用点 · ${where(a.Site)}</small></div>`
+              : ""),
+        );
+      };
+      container.append(item);
+      item.open = Matches.length === 1;
+    }
   }
   if (Matches.length) {
     const list = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "查看原始反查列表（" + Matches.length + " 条路径）";
     list.append(summary, ...Array.from(body.childNodes));
+    list.ontoggle = () => {
+      if (list.open) {
+        list.ontoggle = null;
+        buildList(list);
+      }
+    };
     const graph = document.createElement("div");
     body.append(graph, list);
     body.scrollTop = 0;
@@ -150,7 +174,8 @@ export function openCallers(initial = {}) {
     config.disabled = config.hidden;
     apolloFields.hidden = select.value !== "apollo";
     if (!apolloFields.hidden) {
-      body.textContent = "输入配置项或以 * 结尾的前缀，查看 HTTP 入口、gRPC、读取依据和关联数据库操作。仅分析本地文件。";
+      body.textContent =
+        "输入配置项或以 * 结尾的前缀，查看 HTTP 入口、gRPC、读取依据和关联数据库操作。仅分析本地文件。";
       input.placeholder = "例如 routing.*";
       input.value = "";
       input.focus();
@@ -182,15 +207,17 @@ export function openCallers(initial = {}) {
     input.value = "";
     input.focus();
   };
-  select.value = initial.apollo ? "apollo" : initial.redisKey
-    ? "redisKey"
-    : initial.redisPrefix
-      ? "redisPrefix"
-      : initial.table
-        ? "table"
-        : initial.name
-          ? "name"
-          : "rpc";
+  select.value = initial.apollo
+    ? "apollo"
+    : initial.redisKey
+      ? "redisKey"
+      : initial.redisPrefix
+        ? "redisPrefix"
+        : initial.table
+          ? "table"
+          : initial.name
+            ? "name"
+            : "rpc";
   select.onchange();
   namespace.value = initial.namespace || "";
   localEnv.value = initial.env || "";
@@ -224,22 +251,26 @@ export function openCallers(initial = {}) {
       render(
         JSON.parse(
           await (select.value === "apollo"
-            ? invoke("apollo_callers", { key: value, namespace: namespace.value.trim(), env: localEnv.value.trim() })
-            : redis
-            ? invoke("redis_callers", {
+            ? invoke("apollo_callers", {
                 key: value,
-                mode: select.value,
-                env: env.value.trim(),
-                source: source.value.trim(),
-                access: access.value,
+                namespace: namespace.value.trim(),
+                env: localEnv.value.trim(),
               })
-            : select.value === "table"
-              ? invoke("database_callers", {
-                  table: value,
-                  column: column.value.trim(),
+            : redis
+              ? invoke("redis_callers", {
+                  key: value,
+                  mode: select.value,
+                  env: env.value.trim(),
+                  source: source.value.trim(),
                   access: access.value,
                 })
-              : invoke("api_callers", args)),
+              : select.value === "table"
+                ? invoke("database_callers", {
+                    table: value,
+                    column: column.value.trim(),
+                    access: access.value,
+                  })
+                : invoke("api_callers", args)),
         ),
         body,
         (item) => {

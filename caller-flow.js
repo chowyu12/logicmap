@@ -21,6 +21,12 @@ export function matchesAccess(kind, mode) {
 }
 function describes(report) {
   const { Apollo: a, Database: d, Redis: r, Function: f, RPC } = report;
+  if (report.TableGroups?.length)
+    return [
+      "Go 函数 · SQL 反查",
+      f.Name,
+      "每个表组保留涉及该表的查询。联表可重复归组。条件和候选表随请求变化，模板不代表执行记录。",
+    ];
   if (a)
     return [
       "Apollo 配置项",
@@ -62,6 +68,47 @@ function sourceFile(loc, report) {
   return result;
 }
 function operationRow(p, report) {
+  if (p.Query) {
+    const q = p.Query,
+      tables = q.Tables || [],
+      site = q.Evidence?.at(-1);
+    const op = q.Operation || "SELECT";
+    const kind = !tables.length
+      ? "unknown"
+      : op === "SELECT"
+        ? "read"
+        : "write";
+    const details = q.FlowLines || [];
+    const title = p.Nodes.at(-1).Name;
+    const source = [title, sourceFile(p.Nodes.at(-1), report)];
+    const resource = tables.join(" · ") || "表名未确认";
+    const subtitle = [
+      q.SQLKind,
+      q.Columns?.length && q.Columns.length + " 个查询字段",
+      q.Filters?.length && q.Filters.length + " 条筛选描述",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const terminal = JSON.stringify([
+      resource,
+      op,
+      q.SQL,
+      details,
+      sourceFile(site, report),
+      site?.Line,
+    ]);
+    return {
+      source,
+      kind,
+      op,
+      title,
+      resource,
+      subtitle,
+      terminal,
+      details,
+      query: q,
+    };
+  }
   const access = p.Access || p.Redis;
   const unresolved = report.RPC && p.Edges.at(-1)?.To < 0;
   const site = access?.Site;
@@ -252,7 +299,7 @@ export function callerGraph(paths, report = {}) {
           scope,
           row.title,
           row.source[1].split("/").slice(-2).join("/"),
-          "调用位置",
+          row.query ? "目标函数" : "调用位置",
         );
         put(
           depth + 2,
@@ -301,7 +348,9 @@ export function callerGraph(paths, report = {}) {
     rows[0]?.a
       ? "配置依赖"
       : rows[0]?.resource
-        ? "访问函数"
+        ? rows[0]?.query
+          ? "目标函数"
+          : "访问函数"
         : report.RPC
           ? "服务实现"
           : "目标函数",
@@ -318,12 +367,19 @@ export function callerGraph(paths, report = {}) {
 }
 
 export function mountCallerFlow(root, report) {
-  const all = callerGraph(report.Matches, report);
+  const groups = report.TableGroups || [];
+  let group = groups[0];
+  const loadGraph = () =>
+    callerGraph(
+      group ? group.Paths.map((i) => report.Matches[i]) : report.Matches,
+      report,
+    );
+  let all = loadGraph();
   root.className = "am";
   root.innerHTML = `<div class="am-heading"><div><small></small><h2></h2></div><div class="am-count"></div></div>
-  <div class="am-tools"><div class="am-modes"></div><select aria-label="按命名空间筛选"><option value="">全部命名空间</option></select>
+  <div class="am-index" hidden></div><div class="am-tools"><div class="am-modes"></div><select aria-label="按命名空间筛选"><option value="">全部命名空间</option></select>
   <input type="search" aria-label="搜索路径" placeholder="搜索路由、方法或资源"><button data-reset>重置</button><div class="am-space"></div><button data-zoom="-1" aria-label="缩小">−</button><button data-zoom="0">适宽</button><button data-zoom="1" aria-label="放大">＋</button></div>
-  <div class="am-note"></div><div class="am-viewport"><div class="am-size"><div class="am-board"></div></div></div>
+  <div class="am-note"></div><div class="am-queries"></div><div class="am-viewport"><div class="am-size"><div class="am-board"></div></div></div>
   <div class="am-info"></div><div class="am-foot"></div>`;
   const find = (s) => root.querySelector(s);
   const add = (parent, tag, cls, text) => {
@@ -340,15 +396,16 @@ export function mountCallerFlow(root, report) {
   const [label, title, note] = describes(report);
   find(".am-heading small").textContent = label + "　/　反向依赖分析";
   find("h2").textContent = title;
-  const search = find("input");
+  const search = find(".am-tools input");
   ns.hidden = !report.Apollo;
   find(".am-count").textContent =
     (report.DistinctRoutes || 0) +
     " 条路由　" +
     report.Matches.length +
-    " 条原始路径 → " +
-    all.rows.length +
-    " 条业务路径";
+    " 条原始路径" +
+    (group
+      ? " · " + groups.length + " 个表组"
+      : " → " + all.rows.length + " 条业务路径");
   find(".am-foot").textContent =
     "本地静态分析 · " +
     report.TotalAPIs +
@@ -365,6 +422,48 @@ export function mountCallerFlow(root, report) {
     zoom = 0,
     graph,
     selected = null;
+  function showQuery(parent, q) {
+    for (const line of q.FlowLines || [])
+      add(parent, "div", "am-query-line", line);
+    if (q.SQL) {
+      add(parent, "strong", "am-sql-label", q.SQLKind);
+      add(parent, "pre", "am-sql", q.SQL);
+    }
+  }
+  if (group) {
+    const box = find(".am-index");
+    box.hidden = false;
+    const filter = add(box, "input", "am-filter", "");
+    filter.type = "search";
+    filter.placeholder = "筛选表名或查找 API";
+    filter.setAttribute("aria-label", filter.placeholder);
+    const list = add(box, "div", "am-groups", "");
+    const buttons = groups.map((g) => {
+      const b = add(list, "button", "", g.Table);
+      add(b, "small", "", g.Routes + " API");
+      b.onclick = () => {
+        group = g;
+        mode = search.value = "";
+        all = loadGraph();
+        renderModes();
+        draw();
+      };
+      return b;
+    });
+    filter.oninput = () => {
+      const t = filter.value.trim().toLowerCase();
+      groups.forEach(
+        (g, i) =>
+          (buttons[i].hidden = !(
+            g.Table.toLowerCase().includes(t) ||
+            g.Paths.some((index) =>
+              report.Matches[index].Path.toLowerCase().includes(t),
+            )
+          )),
+      );
+    };
+    search.placeholder = "组内搜索 API、字段或 SQL";
+  }
   const where = (n) => report.Roots[n.Root] + "/" + n.Path + ":" + n.Line;
   function evidence(row, open) {
     const outer = add(info, "details", "am-evidence", "");
@@ -386,6 +485,7 @@ export function mountCallerFlow(root, report) {
       "",
       name + "　·　" + row.paths.length + " 条原始路径",
     );
+    if (row.query) showQuery(outer, row.query);
     for (const p of row.paths) {
       const a = p.Apollo,
         db = a?.Query,
@@ -472,6 +572,9 @@ export function mountCallerFlow(root, report) {
           );
           add(end, "small", "", where(e.Site));
         }
+        if (p.Query)
+          for (const loc of p.Query.Evidence || [])
+            add(d, "div", "am-hop", loc.Name + " · " + where(loc));
         if (db) {
           const end = add(
             d,
@@ -506,7 +609,7 @@ export function mountCallerFlow(root, report) {
     const rows = node.rows.map((i) => graph.rows[i]);
     add(info, "strong", "", node.title + "　·　" + rows.length + " 条业务路径");
     const facts = new Set(
-      rows.flatMap((r) => r.q?.FlowLines || r.details || []),
+      rows.flatMap((r) => (r.query ? [] : r.q?.FlowLines || r.details || [])),
     );
     if (
       node.type === "config" ||
@@ -555,6 +658,7 @@ export function mountCallerFlow(root, report) {
                       r.op,
                       r.subtitle,
                       r.a?.Key,
+                      r.query?.SQL,
                       ...(r.details || []),
                     ]
                       .join(" ")
@@ -573,6 +677,58 @@ export function mountCallerFlow(root, report) {
         rows.filter((r) => r.paths.some((p) => p.Candidate)).length +
         " 条含候选调用 · 点击节点高亮上下游，展开下方路径查看源码位置。数字表示经过该节点的业务路径数。"
       : "没有匹配的路径";
+    if (group) {
+      const index = groups.indexOf(group);
+      Array.from(find(".am-groups").children).forEach((b, i) =>
+        b.setAttribute("aria-pressed", String(i === index)),
+      );
+      const queries = find(".am-queries");
+      queries.replaceChildren();
+      const variants = new Map();
+      for (const row of rows) {
+        const id = JSON.stringify([row.query.SQL, row.details]);
+        if (!variants.has(id))
+          variants.set(id, { query: row.query, routes: new Set() });
+        variants.get(id).routes.add(row.route);
+      }
+      add(
+        queries,
+        "strong",
+        "",
+        group.Table +
+          " · " +
+          new Set(rows.map((r) => r.route)).size +
+          " 个 API",
+      );
+      if (variants.size) {
+        const panel = add(queries, "details", "am-templates", "");
+        add(
+          panel,
+          "summary",
+          "",
+          "查看 SQL 与筛选条件 · " + variants.size + " 组",
+        );
+        panel.ontoggle = () => {
+          if (!panel.open || panel.childElementCount > 1) return;
+          for (const v of variants.values()) {
+            const item = add(panel, "details", "", "");
+            add(
+              item,
+              "summary",
+              "",
+              [...v.routes][0] +
+                (v.routes.size > 1 ? " 等 " + v.routes.size + " 个 API" : "") +
+                " · " +
+                (v.query.SQLKind || "未还原"),
+            );
+            item.open = variants.size === 1;
+            if (v.routes.size > 1)
+              add(item, "div", "am-query-line", [...v.routes].join("、"));
+            showQuery(item, v.query);
+          }
+        };
+      }
+    }
     if (!rows.length) {
       board.style.height = "0";
       find(".am-size").style.height = "0";
@@ -660,26 +816,35 @@ export function mountCallerFlow(root, report) {
     }
     fit();
   }
-  for (const [id, label] of [
-    ["", "全部"],
-    ["read", "读取"],
-    ["write", "写入"],
-    ["both", "读写"],
-    ["unknown", "未确认"],
-    ["config", "仅配置"],
-  ]) {
-    if (id && !all.rows.some((r) => matchesAccess(r.kind, id))) continue;
-    const btn = add(find(".am-modes"), "button", "", label);
-    btn.dataset.mode = id;
-    btn.onclick = () => {
-      mode = id;
-      draw();
-    };
+  function renderModes() {
+    find(".am-modes").replaceChildren();
+    for (const [id, label] of [
+      ["", "全部"],
+      ["read", "读取"],
+      ["write", "写入"],
+      ["both", "读写"],
+      ["unknown", "未确认"],
+      ["config", "仅配置"],
+    ]) {
+      if (id && !all.rows.some((r) => matchesAccess(r.kind, id))) continue;
+      const btn = add(find(".am-modes"), "button", "", label);
+      btn.dataset.mode = id;
+      btn.onclick = () => {
+        mode = id;
+        draw();
+      };
+    }
   }
+  renderModes();
   search.oninput = draw;
   ns.onchange = draw;
   find("[data-reset]").onclick = () => {
     mode = "";
+    if (group) {
+      const filter = find(".am-filter");
+      filter.value = "";
+      filter.oninput();
+    }
     search.value = "";
     ns.value = "";
     zoom = 0;

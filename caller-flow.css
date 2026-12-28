@@ -269,3 +269,67 @@
 .am-modes {
   flex-wrap: wrap;
 }
+.am-index:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+}
+.am-groups {
+  display: flex;
+  flex-wrap: wrap;
+  max-height: 106px;
+  overflow: auto;
+  gap: 5px;
+  flex: 1;
+}
+:is(#callers, body) .am .am-groups button {
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:is(#callers, body) .am .am-groups [aria-pressed="true"] {
+  background: #224eaf;
+  color: white;
+}
+.am-groups small {
+  margin-left: 7px;
+  opacity: 0.8;
+}
+.am-groups [hidden] {
+  display: none !important;
+}
+.am-queries:not(:empty) {
+  padding: 10px 14px;
+  background: #eef4ff;
+  border-radius: 10px;
+  margin-bottom: 9px;
+}
+.am-templates {
+  max-height: 42vh;
+  overflow: auto;
+}
+.am-query-line {
+  margin: 7px 0;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.am-sql-label {
+  display: block;
+  margin: 12px 0 6px;
+  color: #345387;
+}
+:is(#callers, body) pre.am-sql {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.65;
+  background: #152743;
+  color: #ebf4ff;
+  border-radius: 8px;
+  padding: 14px;
+  margin: 5px 0;
+  max-height: 36vh;
+  overflow: auto;
+  font-size: 13px;
+}

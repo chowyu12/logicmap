@@ -17,7 +17,7 @@ logicmap api show METHOD /path [目录 ...]
 logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
 logicmap api callers -apollo 配置项或前缀* [-namespace 命名空间] [-config-env 环境] [-json | -flow-html] [目录 ...]
 logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json | -flow-html] [目录 ...]
-logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json | -flow-html] [目录 ...]`
+logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N] [-sql-table 表名]) [-json | -flow-html] [目录 ...]`
 
 func apiCommand(args []string, w io.Writer) error {
 	if len(args) == 0 {
@@ -180,6 +180,7 @@ func callers(args []string, w io.Writer) error {
 	flags.StringVar(&o.File, "file", "", "相对根目录的文件路径")
 	flags.IntVar(&o.Line, "line", 0, "函数声明行")
 	flags.IntVar(&o.Root, "root", -1, "根目录编号")
+	sqlTable := flags.String("sql-table", "", "函数反查只显示指定 SQL 表组")
 	flowHTML := flags.Bool("flow-html", false, "导出反向依赖交互流程图")
 	var apollo analysis.ApolloTarget
 	flags.StringVar(&apollo.Key, "apollo", "", "本地 Apollo 配置项或以 * 结尾的前缀")
@@ -201,6 +202,9 @@ func callers(args []string, w io.Writer) error {
 			return nil
 		}
 		return err
+	}
+	if *sqlTable != "" && o.Func == "" {
+		return fmt.Errorf("-sql-table 仅适用于 -func 反查")
 	}
 	if *flowHTML && *jsonMode {
 		return fmt.Errorf("-flow-html 不能与 -json 同用")
@@ -237,6 +241,11 @@ func callers(args []string, w io.Writer) error {
 	}
 	if err != nil {
 		return err
+	}
+	if *sqlTable != "" {
+		if !g.SelectTableGroup(*sqlTable) {
+			return fmt.Errorf("未匹配到 SQL 表组 %q", *sqlTable)
+		}
 	}
 	if *flowHTML {
 		return writeCallerHTML(w, g)
@@ -283,84 +292,112 @@ func callers(args []string, w io.Writer) error {
 	for _, p := range g.Matches {
 		printCacheRoots(w, g.Roots, g.Repositories, p.Nodes, seen)
 	}
-	for _, p := range g.Matches {
-		fmt.Fprintf(w, "\n%s %s [repo %d]\n", p.Method, p.Path, p.Repo)
-		if a := p.Access; a != nil {
-			mode := "读取"
-			if a.Write {
-				mode = "写入"
-				if a.Read {
-					mode = "读写"
-				}
-			}
-			fmt.Fprintf(w, "  %s · %s · %s [%d] %s:%d\n", mode, a.Operation, strings.Join(a.Roles, "、"), a.Site.Root, a.Site.Path, a.Site.Line)
-			if a.Candidate {
-				fmt.Fprintln(w, "  字段归属为候选")
+	if len(g.TableGroups) > 0 {
+		fmt.Fprintf(w, "按表分组 · %d 个不同 HTTP API · %d 条原始路径 · 同一关联查询可出现在多个组\n", g.DistinctRoutes, len(g.Matches))
+		for _, group := range g.TableGroups {
+			fmt.Fprintf(w, "\n## %s · %d 个 API · %d 条路径\n", group.Table, group.Routes, len(group.Paths))
+			for _, index := range group.Paths {
+				printCallerPath(w, g, g.Matches[index])
 			}
 		}
-		if p.Apollo != nil && p.Candidate {
-			fmt.Fprintln(w, "  候选路径，请核对")
-		}
-		for i, n := range p.Nodes {
-			fmt.Fprintf(w, "  %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
-			if a := p.Apollo; a != nil && a.Before == i {
-				fmt.Fprintf(w, "    配置依赖 · %s / %s · %s\n    %s\n    使用位置 · [%d] %s:%d\n", a.Namespace, a.Key, a.Source, a.Read, a.Site.Root, a.Site.Path, a.Site.Line)
-			}
-			if i < len(p.Edges) {
-				e := p.Edges[i]
-				label := e.Kind
-				if e.RPC != "" {
-					label = "gRPC " + e.RPC
-				}
-				if e.Candidate {
-					label += " (候选)"
-				}
-				if e.To < 0 {
-					label += " (服务实现未解析)"
-				}
-				fmt.Fprintf(w, "    ↓ L%d %s\n", e.Line, label)
-			}
-		}
-		if a := p.Apollo; a != nil {
-			if q := a.Query; q != nil {
-				op := q.Operation
-				if op == "" {
-					op = "SELECT"
-				}
-				fmt.Fprintf(w, "  数据库 · %s · %s · %s\n", op, q.Instance, strings.Join(q.Tables, "、"))
-				for _, line := range q.FlowLines {
-					fmt.Fprintln(w, "   ", line)
-				}
-				for _, ev := range q.Evidence {
-					if ev.Name == "执行查询" || ev.Name == "执行 SQL" {
-						fmt.Fprintf(w, "    SQL 位置 · [%d] %s:%d\n", ev.Root, ev.Path, ev.Line)
-					}
-				}
-			}
-		}
-		if a := p.Redis; a != nil {
-			mode := "读取"
-			if a.Write {
-				mode = "写入"
-				if a.Read {
-					mode = "读写"
-				}
-			}
-			if p.Candidate {
-				mode += "（候选）"
-			}
-			fmt.Fprintf(w, "    ↓ Redis %s · %s · %s [%d] %s:%d\n    过期策略 · %s", mode, a.Operation, a.Key, a.Site.Root, a.Site.Path, a.Site.Line, a.Expiry)
-			if a.TTL != "" {
-				fmt.Fprintf(w, "（%s）", a.TTL)
-			}
-			fmt.Fprintln(w)
-			if a.Evidence != "" {
-				fmt.Fprintln(w, "    键来源 ·", a.Evidence)
-			}
-			for _, n := range a.Clients {
-				fmt.Fprintf(w, "    客户端实现参考 · %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
-			}
+	} else {
+		for _, p := range g.Matches {
+			printCallerPath(w, g, p)
 		}
 	}
 	return nil
+}
+
+func printCallerPath(w io.Writer, g analysis.CallerReport, p analysis.CallerPath) {
+	fmt.Fprintf(w, "\n%s %s [repo %d]\n", p.Method, p.Path, p.Repo)
+	if a := p.Access; a != nil {
+		mode := "读取"
+		if a.Write {
+			mode = "写入"
+			if a.Read {
+				mode = "读写"
+			}
+		}
+		fmt.Fprintf(w, "  %s · %s · %s [%d] %s:%d\n", mode, a.Operation, strings.Join(a.Roles, "、"), a.Site.Root, a.Site.Path, a.Site.Line)
+		if a.Candidate {
+			fmt.Fprintln(w, "  字段归属为候选")
+		}
+	}
+	if p.Apollo != nil && p.Candidate {
+		fmt.Fprintln(w, "  候选路径，请核对")
+	}
+	for i, n := range p.Nodes {
+		fmt.Fprintf(w, "  %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
+		if a := p.Apollo; a != nil && a.Before == i {
+			fmt.Fprintf(w, "    配置依赖 · %s / %s · %s\n    %s\n    使用位置 · [%d] %s:%d\n", a.Namespace, a.Key, a.Source, a.Read, a.Site.Root, a.Site.Path, a.Site.Line)
+		}
+		if i < len(p.Edges) {
+			e := p.Edges[i]
+			label := e.Kind
+			if e.RPC != "" {
+				label = "gRPC " + e.RPC
+			}
+			if e.Candidate {
+				label += " (候选)"
+			}
+			if e.To < 0 {
+				label += " (服务实现未解析)"
+			}
+			fmt.Fprintf(w, "    ↓ L%d %s\n", e.Line, label)
+		}
+	}
+	if a := p.Apollo; a != nil {
+		if q := a.Query; q != nil {
+			op := q.Operation
+			if op == "" {
+				op = "SELECT"
+			}
+			fmt.Fprintf(w, "  数据库 · %s · %s · %s\n", op, q.Instance, strings.Join(q.Tables, "、"))
+			for _, line := range q.FlowLines {
+				fmt.Fprintln(w, "   ", line)
+			}
+			for _, ev := range q.Evidence {
+				if ev.Name == "执行查询" || ev.Name == "执行 SQL" {
+					fmt.Fprintf(w, "    SQL 位置 · [%d] %s:%d\n", ev.Root, ev.Path, ev.Line)
+				}
+			}
+		}
+	}
+	if a := p.Redis; a != nil {
+		mode := "读取"
+		if a.Write {
+			mode = "写入"
+			if a.Read {
+				mode = "读写"
+			}
+		}
+		if p.Candidate {
+			mode += "（候选）"
+		}
+		fmt.Fprintf(w, "    ↓ Redis %s · %s · %s [%d] %s:%d\n    过期策略 · %s", mode, a.Operation, a.Key, a.Site.Root, a.Site.Path, a.Site.Line, a.Expiry)
+		if a.TTL != "" {
+			fmt.Fprintf(w, "（%s）", a.TTL)
+		}
+		fmt.Fprintln(w)
+		if a.Evidence != "" {
+			fmt.Fprintln(w, "    键来源 ·", a.Evidence)
+		}
+		for _, n := range a.Clients {
+			fmt.Fprintf(w, "    客户端实现参考 · %s [%d] %s:%d\n", n.Name, n.Root, n.Path, n.Line)
+		}
+	}
+	if q := p.Query; q != nil {
+		if p.Candidate {
+			fmt.Fprintln(w, "  候选路径")
+		}
+		for _, line := range q.FlowLines {
+			fmt.Fprintln(w, "  ", line)
+		}
+		for _, ev := range q.Evidence {
+			fmt.Fprintf(w, "    %s · [%d] %s:%d\n", ev.Name, ev.Root, ev.Path, ev.Line)
+		}
+		if q.SQL != "" {
+			fmt.Fprintf(w, "  %s\n%s\n", q.SQLKind, q.SQL)
+		}
+	}
 }

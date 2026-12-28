@@ -487,12 +487,38 @@ func (s infraSQL) joins(id int, arg ast.Expr, q *DatabaseQuery) {
 	}
 	visit := func(e ast.Expr) {
 		ast.Inspect(e, func(n ast.Node) bool {
+			if obj, ok := n.(*ast.CompositeLit); ok {
+				var table, on, kind string
+				for _, e := range obj.Elts {
+					if kv, ok := e.(*ast.KeyValueExpr); ok {
+						switch ident(kv.Key) {
+						case "Table":
+							table = strings.TrimSpace(s.expr(id, kv.Value, 0))
+						case "On":
+							on = s.expr(id, kv.Value, 0)
+						case "Type":
+							kind = strings.ToUpper(strings.TrimSpace(lit(kv.Value)))
+						}
+					}
+				}
+				if table != "" && on != "" {
+					if kind == "" {
+						kind = "{{JOIN 类型}}"
+					} else if !strings.Contains(kind, "JOIN") {
+						kind += " JOIN"
+					}
+					q.sqlJoins = append(q.sqlJoins, kind+" "+table+" ON "+on)
+				}
+			}
 			item, ok := n.(*ast.KeyValueExpr)
 			if !ok {
 				return true
 			}
 			if ident(item.Key) == "Table" {
-				hit := infraTableName.FindStringSubmatch(strings.TrimSpace(s.expr(id, item.Value, 0)))
+				hit := infraTableName.FindStringSubmatch(strings.ReplaceAll(strings.TrimSpace(s.expr(id, item.Value, 0)), "`", ""))
+				if hit != nil && strings.EqualFold(hit[1], "as") {
+					hit = nil
+				}
 				if hit == nil {
 					q.Rules = append(q.Rules, "关联表动态生成，未确认")
 				} else if !slices.Contains(q.Tables, hit[1]) {

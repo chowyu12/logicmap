@@ -93,3 +93,31 @@ test("client-only and unknown implementations cannot infer access from method na
   ];
   assert.equal(callerGraph([p], report).rows[0].kind, "both");
 });
+
+test("caller SQL preserves predicate variants and unknown groups", () => {
+  const query = (filter) => {
+    const p = path("Load");
+    delete p.Access;
+    p.Query = {
+      Tables: ["items"],
+      Filters: [filter],
+      SQL: "SELECT id FROM items WHERE " + filter,
+      FlowLines: [filter],
+    };
+    return p;
+  };
+  const a = query("id=?"),
+    b = query("name=?"),
+    unknown = query("");
+  unknown.Query = { FlowLines: ["unknown"] };
+  const graph = callerGraph([a, structuredClone(a), b, unknown], {
+    Repositories: repos,
+  });
+  assert.equal(graph.rows.length, 3);
+  assert.equal(graph.nodes.filter((n) => n.type === "read").length, 2);
+  assert.equal(graph.nodes.filter((n) => n.type === "unknown").length, 1);
+  assert.equal(
+    graph.rows.find((r) => r.query.SQL === a.Query.SQL).paths.length,
+    2,
+  );
+});

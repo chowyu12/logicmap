@@ -13,6 +13,12 @@ import (
 // DatabaseQuery records static evidence for one call site. API fields are
 // kept separate from SELECT columns: transformations may change either set.
 type DatabaseQuery struct {
+	defaultAnd bool
+	SQL        string `json:",omitempty"`
+	sqlFrom    string
+	sqlJoins   []string
+	SQLKind    string `json:",omitempty"`
+
 	FlowLines                 []string `json:",omitempty"`
 	ShardDiagnostics          []string `json:",omitempty"`
 	ShardSource               string   `json:",omitempty"`
@@ -271,6 +277,7 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 		ast.Inspect(h.decl.Body, func(n ast.Node) bool {
 			if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == 1 && len(a.Rhs) == 1 {
 				if strings.Contains(strings.ToLower(shortName(a.Lhs[0])), "combin") && strings.ToLower(constantString(h.src.unit, shortName(a.Rhs[0]))) == "and" {
+					q.defaultAnd = true
 					q.Rules = append(q.Rules, "默认用 AND 连接筛选条件，需同时满足。")
 					q.evidence(h, a, "条件组合")
 				}
@@ -391,6 +398,12 @@ func (b *flowBuilder) modelQuery(id int, edge CallEdge) *DatabaseQuery {
 		return nil
 	}
 	b.bindModelTable(q, edge.From, call, m.src.unit, typ, key)
+	if key == "table" && len(q.Tables) > 1 {
+		if bound := b.boundTable(edge); bound != "" && slices.Contains(q.Tables, bound) {
+			q.Tables = []string{bound}
+			q.Rules = append(q.Rules, "按当前调用方注入的模型构造函数选表")
+		}
+	}
 	if len(q.Tables) != 1 {
 		return nil
 	}

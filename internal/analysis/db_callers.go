@@ -67,6 +67,8 @@ func bindings(u *unit) *dbBindings {
 }
 
 type sqlScope struct {
+	resolveCall func(*ast.CallExpr) string
+
 	*dbBindings
 	u            *unit
 	recv         string
@@ -103,9 +105,26 @@ func (s sqlScope) value(e ast.Expr, depth int) string {
 		}
 	case *ast.BinaryExpr:
 		if v.Op == token.ADD {
-			return next(v.X) + next(v.Y)
+			a, b := next(v.X), next(v.Y)
+			if len(a)+len(b) > 1<<20 {
+				return ""
+			}
+			if s.resolveCall != nil {
+				if a == "" {
+					a = sqlUnknown
+				}
+				if b == "" {
+					b = sqlUnknown
+				}
+			}
+			return a + b
 		}
 	case *ast.CallExpr:
+		if s.resolveCall != nil {
+			if val := s.resolveCall(v); val != "" {
+				return val
+			}
+		}
 		if len(v.Args) == 0 {
 			return ""
 		}
@@ -120,6 +139,12 @@ func (s sqlScope) value(e ast.Expr, depth int) string {
 				val := next(arg)
 				if val == "" {
 					val = "?"
+					if s.resolveCall != nil {
+						val = sqlUnknown
+					}
+				}
+				if len(format)+len(val) > 1<<20 {
+					return ""
 				}
 				format = format[:i] + val + format[i+2:]
 			}
@@ -180,10 +205,38 @@ func (t DatabaseTarget) scanSQL(m *method, d *dbBindings, emit func(DatabaseAcce
 }
 
 func scanStatements(m *method, d *dbBindings, params map[string]string, emit func(*ast.CallExpr, string), binding func(string)) {
+	scanSQLScope(m, d, params, func(x *ast.CallExpr, s sqlScope) {
+		// Accept an optional context and result destination ahead of
+		// the SQL string. Never search subsequent bind values.
+		args := x.Args
+		switch shortName(x.Fun) {
+		case "GetAll", "GetAllWithContext", "Get", "Select", "GetContext", "SelectContext":
+			args = args[:min(len(args), 3)]
+		case "Query", "QueryContext", "QueryRow", "QueryRowContext", "Exec", "ExecContext", "NamedExec", "NamedExecContext", "PrepareContext", "PrepareBatch":
+			args = args[:min(len(args), 2)]
+		case "Raw", "Prepare":
+			args = args[:min(len(args), 1)]
+		default:
+			return
+		}
+		for _, arg := range args {
+			query := strings.TrimSpace(s.value(arg, 0))
+			if query == "" {
+				continue
+			}
+			emit(x, query)
+			break
+		}
+	}, binding)
+}
+func scanSQLScope(m *method, d *dbBindings, params map[string]string, visit func(*ast.CallExpr, sqlScope), binding func(string), hooks ...func(*sqlScope)) {
 	s := sqlScope{lists: map[string][]string{}, dbBindings: d, u: m.src.unit, locals: map[string]string{}}
 	if r := m.decl.Recv; r != nil && len(r.List[0].Names) > 0 {
 		s.recv = r.List[0].Names[0].Name
 		s.fieldsByName = d.fields[ident(r.List[0].Type)]
+	}
+	for _, h := range hooks {
+		h(&s)
 	}
 	for k, v := range params {
 		s.locals[k] = v
@@ -191,6 +244,11 @@ func scanStatements(m *method, d *dbBindings, params map[string]string, emit fun
 	ast.Inspect(m.decl.Body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.AssignStmt:
+			if len(x.Rhs) == 1 && len(x.Lhs) > 1 && s.resolveCall != nil {
+				if c, ok := x.Rhs[0].(*ast.CallExpr); ok {
+					s.locals[ident(x.Lhs[0])] = s.resolveCall(c)
+				}
+			}
 			if len(x.Rhs) != len(x.Lhs) {
 				break
 			}
@@ -229,27 +287,7 @@ func scanStatements(m *method, d *dbBindings, params map[string]string, emit fun
 				}
 			}
 		case *ast.CallExpr:
-			// Accept an optional context and result destination ahead of
-			// the SQL string. Never search subsequent bind values.
-			args := x.Args
-			switch shortName(x.Fun) {
-			case "GetAll", "GetAllWithContext", "Get", "Select", "GetContext", "SelectContext":
-				args = args[:min(len(args), 3)]
-			case "Query", "QueryContext", "QueryRow", "QueryRowContext", "Exec", "ExecContext", "NamedExec", "NamedExecContext", "PrepareContext", "PrepareBatch":
-				args = args[:min(len(args), 2)]
-			case "Raw", "Prepare":
-				args = args[:min(len(args), 1)]
-			default:
-				return true
-			}
-			for _, arg := range args {
-				query := strings.TrimSpace(s.value(arg, 0))
-				if query == "" {
-					continue
-				}
-				emit(x, query)
-				break
-			}
+			visit(x, s)
 		}
 		return true
 	})

@@ -126,6 +126,22 @@ logicmap api callers -func CreateOrder -flow-html . > function.html
 - gRPC 和函数反查根据目标实现和确定的 Go 调用收集可识别的 SQL、Redis 操作，在 JSON 的 `Matches[].Effects` 中保留位置。遇到下一次 RPC 停止。分支可能只在部分请求中执行。仅定位到客户端、动态 SQL 无法解析等情况下，缺少证据的路径标为「读写未确认」。
 - 图基于静态分析，不需要部署或集群数据。导出文件包含本地路径和源码分析结果，分享前请检查。
 
+### 从 SQL 执行函数反查调用方
+
+函数参数被传给 SQL 执行方法时，反查会沿调用点回溯构造语句的代码。以下示例中的函数名和路径需要换成工作区里的声明位置。
+
+```sh
+logicmap api callers -func '(*Store).Load' -file db/store.go -flow-html ./workspace > queries.html
+logicmap api callers -func '(*Store).Load' -sql-table orders ./workspace
+logicmap api callers -func '(*Store).Load' -json ./workspace > queries.json
+```
+
+App 或离线图中先按表名或 API 筛选表组，再点表名切换调用链。展开「查看 SQL 与筛选条件」查看查询字段、关联条件、排序分页和 SQL。点击入口或数据库节点，可从原始路径查看 gRPC 实现、调用方传参行及执行位置。
+
+- 按 SQL 调用点回溯，每个调用点优先保留可确认的短路径。联表查询可以出现在多个组，组内 API 数按方法和路径去重。JSON 中 `TableGroups[].Paths` 是 `Matches` 的零基下标，`Matches[].Query` 保存表、字段、筛选条件、`SQL`、`SQLKind` 及证据。可选的 `-sql-table` 精确筛选一个表组。
+- 支持字符串拼接、格式化、字符串构造器、列表参数、跨函数传参和部分生成模型。源码 SQL 保留原占位符。静态模板可能含条件分支。示例 SQL 会注明筛选假设，`?` 表示未绑定的值。结构重建中的方括号表示可选片段，双花括号表示待确认内容。
+- 动态分表和未确认的表单独展示。分析不执行 SQL，不访问部署或集群。未识别的筛选条件不代表无条件查询。导出可能包含源码里的 SQL 常量，分享前请检查。
+
 ### 按 Redis Key 或前缀反查
 
 ```bash

@@ -7,6 +7,8 @@ import (
 )
 
 type CallerReport struct {
+	TableGroups []TableGroup `json:",omitempty"`
+
 	DistinctRoutes                           int             `json:",omitempty"`
 	Apollo                                   *ApolloTarget   `json:",omitempty"`
 	RedisIssues                              []RedisAccess   `json:",omitempty"`
@@ -23,6 +25,7 @@ type CallerReport struct {
 	Matches                                  []CallerPath
 }
 type CallerPath struct {
+	Query        *DatabaseQuery `json:",omitempty"`
 	Effects      []CallerEffect `json:",omitempty"`
 	Apollo       *ApolloAccess  `json:",omitempty"`
 	Redis        *RedisAccess   `json:",omitempty"`
@@ -122,6 +125,8 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, red
 		redis.configs = nil
 	} else if db != nil {
 		out.databasePaths(ws.APIs, entries, incoming, queue)
+	} else if slot := sqlInput(target); slot >= 0 {
+		out.sqlPaths(ws.APIs, entries, incoming, queue, r, target, slot)
 	} else {
 		out.paths(ws.APIs, entries, incoming, target, seeds, nil, nil)
 		out.callerEffects(queue, incoming)
