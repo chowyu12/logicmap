@@ -107,7 +107,7 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 		}
 		titles[v.ID] = text
 	}
-	core := &BusinessFlow{Entry: 1, Partial: f.Partial}
+	core := &BusinessFlow{Entry: 1, Partial: f.Partial, Reasons: f.Reasons}
 	ids := make([]int, n+1)
 	queue := []int{f.Entry}
 	ids[f.Entry] = 1

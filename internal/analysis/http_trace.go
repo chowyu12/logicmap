@@ -162,6 +162,9 @@ func (b *flowBuilder) resolveHTTP() {
 			if r.BaseKey != "" {
 				match.Note += " · 基址配置项 " + r.BaseKey
 			}
+			if r.BaseField != "" {
+				match.Note += " · 基址字段 " + r.BaseField + "，实际主机待确认"
+			}
 			r.HTTP = &match
 			if live := h.r.config.live; live != nil {
 				req := RequestEvidence{Module: h.config.scope(b.methods[site.id].src).module.Name, Method: r.Operation, Host: r.Host, Path: r.Key, Config: r.BaseKey, Site: r.Site, Status: "缺少网关主机依据"}

@@ -290,6 +290,24 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 			incoming[e.To] = append(incoming[e.To], e)
 		}
 	}
+	// Promoting an HTTP sink to its caller replaces that call site with a
+	// terminal resource. Stop before swallowing a sibling service path.
+	dispatch := make([]bool, len(b.methods))
+	var protect func(int)
+	protect = func(i int) {
+		if dispatch[i] {
+			return
+		}
+		dispatch[i] = true
+		for _, edge := range incoming[i] {
+			protect(edge.From)
+		}
+	}
+	for _, edge := range b.graph.Edges {
+		if edge.RPC != "" {
+			protect(edge.From)
+		}
+	}
 	for i, m := range b.methods {
 		if m.decl.Body == nil || strings.HasSuffix(m.src.path, ".pb.go") {
 			continue
@@ -322,13 +340,20 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 					e := chain[j]
 					dst := b.methods[e.To]
 					s = s.child(dst, idx.arguments(arc{s.m, dst, e}))
+					pos := c.Lparen
+					if j > 0 {
+						pos = chain[j-1].pos
+					}
+					if excludedHTTPBranch(s, pos) {
+						return
+					}
 				}
 				verb := sink.verb
 				if verb == "" {
 					verb = verbExpr(s, sink.method)
 				}
 				pat := s.key(sink.endpoint, 0)
-				if pending && len(chain) < 8 && len(incoming[id]) > 0 {
+				if pending && !dispatch[id] && len(chain) < 8 && len(incoming[id]) > 0 {
 					for _, e := range incoming[id] {
 						if e.From == i || slices.ContainsFunc(chain, func(p CallEdge) bool { return p.From == e.From }) {
 							continue
@@ -361,6 +386,10 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 					return
 				}
 				r := &Resource{System: "HTTP", Operation: verb, BaseKey: state.config, Site: b.methods[id].src.loc(c, shortName(c.Fun))}
+				if field, ok := strings.CutPrefix(r.BaseKey, "field:"); ok {
+					r.BaseField = field
+					r.BaseKey = ""
+				}
 				if len(chain) > 0 {
 					r.Site = b.methods[id].loc
 					r.Site.Line = chain[len(chain)-1].Line
@@ -373,7 +402,7 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 					r.Key = u.EscapedPath()
 					if u.User == nil {
 						r.Host = u.Host
-						if r.Host == "" && !r.endpoint && r.BaseKey == "" {
+						if r.Host == "" && !r.endpoint && r.BaseKey == "" && r.BaseField == "" {
 							if sel, ok := c.Fun.(*ast.SelectorExpr); ok && verbName(sel.Sel.Name) != "" {
 								r.Host = clientOrigin(s, sel.X, 0)
 							}
@@ -383,10 +412,11 @@ func (b *flowBuilder) discoverHTTP(mark func(int)) {
 					r.Dynamic = true
 				}
 				if old := b.resources[site]; old != nil {
-					if old.System == "HTTP" && (old.Operation != verb || old.Host != r.Host || old.Key != r.Key || old.BaseKey != r.BaseKey) {
+					if old.System == "HTTP" && (old.Operation != verb || old.Host != r.Host || old.Key != r.Key || old.BaseKey != r.BaseKey || old.BaseField != r.BaseField) {
 						old.Host = ""
 						old.Key = ""
 						old.BaseKey = ""
+						old.BaseField = ""
 						old.Dynamic = true
 						old.Operation = "HTTP"
 					}
@@ -526,6 +556,40 @@ func switchValue(s string) bool {
 	switch s {
 	case "on", "off", "true", "false", "1", "0":
 		return true
+	}
+	return false
+}
+
+// A wrapper can contain both GET and POST transports. Exclude an arm only
+// when a method parameter and the compared verb resolve at this call site.
+func excludedHTTPBranch(s redisScope, pos token.Pos) bool {
+	if s.parent == nil || s.m.decl.Body == nil {
+		return false
+	}
+	for _, stmt := range s.m.decl.Body.List {
+		branch, ok := stmt.(*ast.IfStmt)
+		if !ok || branch.Init != nil || pos < branch.Body.Pos() || pos > branch.End() {
+			continue
+		}
+		test, ok := branch.Cond.(*ast.BinaryExpr)
+		if !ok || (test.Op != token.EQL && test.Op != token.NEQ) {
+			continue
+		}
+		param := ident(test.X)
+		if param == "" {
+			continue
+		}
+		for i := range s.args {
+			if sqlParameter(s.m, i) != param {
+				continue
+			}
+			actual, want := verbExpr(s, test.X), verbExpr(s, test.Y)
+			if actual == "" || want == "" {
+				return false
+			}
+			match := (actual == want) == (test.Op == token.EQL)
+			return match != (pos <= branch.Body.End())
+		}
 	}
 	return false
 }

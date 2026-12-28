@@ -395,6 +395,16 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		return words(shortName(v.Type))
 	case *ast.CallExpr:
 		name := shortName(v.Fun)
+		switch name {
+		case "Commit":
+			return "提交事务"
+		case "Rollback":
+			return "回滚事务"
+		case "BeginTx":
+			return "开启事务"
+		case "recover":
+			return "捕获异常"
+		}
 		if name == "Errorf" && len(v.Args) > 0 && lit(v.Args[0]) != "" {
 			return b.phrase(v.Args[0])
 		}

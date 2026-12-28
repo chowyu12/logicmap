@@ -45,6 +45,10 @@ const hue = (k) =>
     入口: "blue",
     结束: "green",
     判断: "gold",
+    类型判断: "gold",
+    通道选择: "gold",
+    并发: "purple",
+    汇合: "purple",
     循环: "gold",
     候选: "gold",
     异常: "red",
@@ -136,7 +140,7 @@ export function businessChart(host, flow, initial, total, switchFlow, onPick) {
  <button data-zoom="out" title="缩小">−</button><button data-zoom="actual" title="恢复原始大小">100%</button><button data-zoom="in" title="放大">＋</button><button data-zoom="fit">全图</button><button data-zoom="width">适宽</button></div>
  ${resources.length ? `<div class="resourceStrip"><strong>依赖定位</strong>${resources.map((n) => `<button data-resource="${n.ID}" title="${esc(n.RPC || n.Text)}">${n.ID} · ${esc(dependencyName(n))}</button>`).join("")}</div>` : ""}
  <div class="flowPaper"><div class="flowSpace"><div class="flowPlane"></div></div></div>
- <div class="flowInfo">${flow.Overview ? "紫色实线调用 · 绿色虚线返回 · 点击查看路由与版本依据" : flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? "部分流程已折叠或截断，请核实" : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
+ <div class="flowInfo">${flow.Overview ? "紫色实线调用 · 绿色虚线返回 · 点击查看路由与版本依据" : flow.StageCount ? `共 ${flow.StageCount} 个业务阶段 · 点击阶段展开` : Nodes[0].SourceID ? `核心 ${Nodes.length} 步 · 已折叠 ${total - Nodes.length} 步` : `完整 ${Nodes.length} 步`} · ${flow.StageCount ? "" : Nodes.filter((n) => n.Kind === "判断").length + " 个判断 · "}${Partial ? esc(flow.Reasons?.length ? "部分流程未解析 · " + flow.Reasons.join("、") : "部分流程未解析，请核实") : "静态推断，点击节点查看上下游"} · 拖动平移</div>`;
   const q = (s) => host.querySelector(s),
     paper = q(".flowPaper"),
     space = q(".flowSpace"),

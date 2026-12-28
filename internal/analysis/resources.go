@@ -15,6 +15,7 @@ type Resource struct {
 	switchKey, switchWant       string
 	Host                        string `json:",omitempty"`
 	endpoint                    bool
+	BaseField                   string          `json:",omitempty"`
 	BaseKey                     string          `json:",omitempty"`
 	HTTP                        *HTTPResolution `json:",omitempty"`
 	Conditional                 bool            `json:",omitempty"`
@@ -38,6 +39,9 @@ func (r Resource) summary() string {
 		}
 		if address == "" {
 			address = "运行时地址未确定"
+		}
+		if r.BaseField != "" {
+			address += " · 主机待确认（" + r.BaseField + "）"
 		}
 		return strings.TrimSpace("请求外部 HTTP 服务 · " + r.Operation + " " + address)
 	}

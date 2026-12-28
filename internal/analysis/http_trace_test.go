@@ -197,3 +197,62 @@ func TestClientOrigin(t *testing.T) {
 	}
 	t.Fatal("missing request host")
 }
+
+func TestHTTPFieldBaseAndVerbWrapper(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, map[string]string{
+		"go.mod": "module demo.org/shop", ".git/config": "",
+		"transport/request.go": `package transport
+ import "net/http"
+ type Method string
+ const Read Method="GET"
+ const Route="/products"
+ func Request(method Method, url string){
+ if method==""{method="GET"}
+ if method==Read{http.Get(url)}else{http.Post(url,"",nil)}
+ }`,
+		"web.go": `package shop
+ import "demo.org/shop/transport"
+ func register(r Router){r.POST("/start",Start)}
+ func Start(){
+ url:=settings.ServiceURL+transport.Route
+ transport.Request(transport.Read,url)
+ transport.Request("POST",url)
+ }`})
+	g := traceHTTP(t, root)
+	var ops []string
+	for _, n := range g.Flow.Nodes {
+		if r := n.Resource; r != nil && r.System == "HTTP" {
+			if r.Key != "/products" || r.Host != "" || r.BaseKey != "" || r.BaseField != "ServiceURL" {
+				t.Fatal(r)
+			}
+			ops = append(ops, r.Operation)
+		}
+	}
+	if !slices.Equal(ops, []string{"GET", "POST"}) {
+		t.Fatal(ops)
+	}
+}
+
+func TestHTTPDynamicURLPreservesSiblingRPC(t *testing.T) {
+	roots, _ := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"route.go": `package web
+ import "net/http"
+ func register(r Router){r.POST("/start",Handler)}
+ func Handler(){Process(req)}
+ func Process(input *Payload){download(input.URL);Direct()}
+ func download(url string){http.Get(url)}
+ `})
+	g, err := Trace(roots, TraceOptions{Func: "Handler", Root: -1, Depth: 16, Logic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc, http := false, false
+	for _, v := range g.Flow.Nodes {
+		rpc = rpc || v.RPC != ""
+		http = http || v.Kind == "HTTP"
+	}
+	if !rpc || !http {
+		t.Fatal(g.Flow.Nodes)
+	}
+}

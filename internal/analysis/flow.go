@@ -16,6 +16,7 @@ type BusinessFlow struct {
 	Nodes    []FlowNode
 	Edges    []FlowLink
 	Partial  bool
+	Reasons  []string `json:",omitempty"`
 }
 
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
@@ -73,6 +74,7 @@ type flowFrame struct {
 	names              map[string]string
 	prior              []ast.Stmt
 	retryLoop          bool
+	callback           *flowCallback
 }
 
 func (b *flowFrame) node(n ast.Node, kind, text string, next int) int {
@@ -182,9 +184,11 @@ func buildFlow(g *CallGraph, methods []*method, r *resolver) *BusinessFlow {
 			}
 		}
 	}
-	b.Partial = g.Truncated
+	if g.Truncated {
+		b.incomplete("调用图达到分析上限")
+	}
 	b.serviceLane = b.serviceName(0, "")
-	first := b.function(0, 0)
+	first := b.function(0, 0, nil)
 	title := g.Nodes[0].Name
 	if g.API != nil {
 		title = g.API.Method + " " + g.API.Path
@@ -228,13 +232,13 @@ func (b *flowBuilder) compact() {
 	b.Nodes, b.Edges, b.Entry = nodes, edges, 1
 }
 
-func (b *flowBuilder) function(id, ret int) int {
+func (b *flowBuilder) function(id, ret int, cb *flowCallback) int {
 	m := b.methods[id]
 	b.stack = append(b.stack, id)
 	defer func() { b.stack = b.stack[:len(b.stack)-1] }()
 	b.active[id] = true
 	defer func() { b.active[id] = false }()
-	a := &flowFrame{flowBuilder: b, id: id, ret: ret, logicReader: logicReader{f: m.src, comments: map[int]string{}}, names: map[string]string{}}
+	a := &flowFrame{flowBuilder: b, callback: cb, id: id, ret: ret, logicReader: logicReader{f: m.src, comments: map[int]string{}}, names: map[string]string{}}
 	for _, c := range m.src.tree.Comments {
 		if c.Pos() > m.decl.End() {
 			break
@@ -264,7 +268,7 @@ func (b *flowBuilder) function(id, ret int) int {
 	if id == 0 {
 		next = a.node(m.decl.Body, "结束", "结束请求处理", 0)
 	}
-	return a.block(list, next)
+	return a.scope(list, next)
 }
 
 func (b *flowFrame) condition(s *ast.IfStmt) (string, bool) {
@@ -296,6 +300,15 @@ func (b *flowFrame) condition(s *ast.IfStmt) (string, bool) {
 func (b *flowFrame) block(list []ast.Stmt, next int) int {
 	for i := len(list) - 1; i >= 0; i-- {
 		s := list[i]
+		if len(b.Nodes) >= maxFlowNodes {
+			b.incomplete("流程节点达到上限")
+			return next
+		}
+		if entry, count := b.parallel(list[:i+1], next); count > 0 {
+			next = entry
+			i -= count - 1
+			continue
+		}
 		if loop, ok := s.(*ast.ForStmt); ok {
 			if summary := b.calendarCount(list[:i], loop); summary != "" {
 				guard := loop.Body.List[0].(*ast.IfStmt)
@@ -329,8 +342,8 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 	if st == nil {
 		return next
 	}
-	if len(b.Nodes) >= 1200 {
-		b.Partial = true
+	if len(b.Nodes) >= maxFlowNodes {
+		b.incomplete("流程节点达到上限")
 		return next
 	}
 	switch s := st.(type) {
@@ -427,9 +440,13 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 				return b.node(s, "跳转", "跳过当前项", b.cont)
 			}
 		}
-		b.Partial = true
+		b.incomplete("复杂跳转")
 		return b.node(s, "待核实", "控制跳转："+b.raw(s), next)
 	case *ast.ReturnStmt:
+		if cb := b.callback; cb != nil && len(s.Results) == 1 && s.Results[0] == cb.site {
+			entry := cb.caller.closure(cb.literal, b.ret)
+			return b.callsInArgs(cb.site, b.node(cb.site, "回调", "执行回调", entry))
+		}
 		parts := []string{}
 		for _, v := range s.Results {
 			if ident(v) != "nil" {
@@ -441,7 +458,7 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 			title = "结束当前处理"
 		}
 		kind := "返回"
-		if b.id == 0 {
+		if b.id == 0 && b.ret == 0 {
 			kind = "结束"
 		}
 		if len(s.Results) > 2 && ident(s.Results[0]) == "nil" && ident(s.Results[len(s.Results)-1]) == "nil" {
@@ -461,7 +478,7 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 				title = "转换后的详情"
 			}
 		}
-		if len(s.Results) == 0 && b.id != 0 {
+		if len(s.Results) == 0 && (b.id != 0 || b.ret != 0) {
 			return b.ret
 		}
 		if len(s.Results) == 1 {
@@ -551,31 +568,19 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 			}
 		}
 		return next
+	case *ast.TypeSwitchStmt:
+		return b.typeSwitch(s, next)
+	case *ast.SelectStmt:
+		return b.selectFlow(s, next)
+	case *ast.SendStmt:
+		return b.callsIn(s, b.node(s, "处理", "发送结果至"+b.phrase(s.Chan), next))
+	case *ast.GoStmt:
+		return b.async(s, next)
 	case *ast.DeferStmt:
-		closeOnly := shortName(s.Call.Fun) == "Close"
-		if fn, ok := s.Call.Fun.(*ast.FuncLit); ok {
-			closed, other := false, false
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					name := shortName(c.Fun)
-					if name == "Close" {
-						closed = true
-					} else if !b.logCall(c) && name != "WithContext" && name != "WithFields" {
-						other = true
-					}
-				}
-				return true
-			})
-			closeOnly = closed && !other
-		}
-		if closeOnly {
-			return b.node(st, "清理", "退出时关闭资源", next)
-		}
-		b.Partial = true
-		return b.node(st, "待核实", "退出时执行 "+shortName(s.Call.Fun), next)
-	case *ast.GoStmt, *ast.SelectStmt, *ast.TypeSwitchStmt, *ast.LabeledStmt:
-		b.Partial = true
-		return b.node(st, "待核实", "异步、延迟或复杂分支，需核对执行顺序", next)
+		b.incomplete("条件或循环内的延迟调用")
+		return b.node(st, "待核实", "登记延迟调用，退出时执行 "+shortName(s.Call.Fun), next)
+	case *ast.LabeledStmt:
+		return b.statement(s.Stmt, next)
 	}
 	return b.callsIn(st, b.node(st, "处理", b.raw(st), next))
 }
@@ -591,6 +596,9 @@ func quiet(c *ast.CallExpr) bool {
 func (b *flowFrame) callsInArgs(c *ast.CallExpr, next int) int {
 	for i := len(c.Args) - 1; i >= 0; i-- {
 		if fn, ok := c.Args[i].(*ast.FuncLit); ok {
+			if cb := b.tailCallback(c); cb != nil && cb.literal == fn {
+				continue
+			}
 			// A callback runs conditionally. Its returns join the call continuation.
 			hasEffect := false
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -608,11 +616,7 @@ func (b *flowFrame) callsInArgs(c *ast.CallExpr, next int) int {
 				return !hasEffect
 			})
 			if hasEffect {
-				inner := *b
-				inner.ret = next
-				inner.brk = 0
-				inner.cont = 0
-				entry := inner.block(fn.Body.List, next)
+				entry := b.closure(fn, next)
 				id := b.node(fn, "回调", "进入 "+shortName(c.Fun)+" 回调", 0)
 				b.Nodes[id-1].Candidate = true
 				b.link(id, entry, "执行")
@@ -827,13 +831,16 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 	}
 	var starts []int
 	calls := b.calls[b.id][c.Lparen]
+	cb := b.tailCallback(c)
 	for _, e := range calls {
 		if e.RPC == "" && strings.HasSuffix(b.methods[e.To].src.path, ".pb.go") && strings.HasPrefix(shortName(c.Fun), "Get") {
 			continue
 		}
-		if !b.expand[e.To] || b.active[e.To] || len(b.Nodes) >= 1200 {
-			if b.active[e.To] || len(b.Nodes) >= 1200 {
-				b.Partial = true
+		if (!b.expand[e.To] && cb == nil) || b.active[e.To] || len(b.Nodes) >= maxFlowNodes {
+			if b.active[e.To] {
+				b.incomplete("递归调用未重复展开")
+			} else if len(b.Nodes) >= maxFlowNodes {
+				b.incomplete("流程节点达到上限")
 			}
 			continue
 		}
@@ -851,7 +858,7 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 			b.serviceLane = callee
 		}
 		b.arguments = append(b.arguments, c.Args)
-		entry := b.function(e.To, next)
+		entry := b.function(e.To, next, cb)
 		b.arguments = b.arguments[:len(b.arguments)-1]
 		b.serviceLane = caller
 		start := b.node(c, kind, title, entry)

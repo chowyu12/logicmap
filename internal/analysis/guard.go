@@ -88,6 +88,8 @@ func (b *flowFrame) guardAction(c *ast.CallExpr) string {
 	}
 	name := shortName(c.Fun)
 	switch name {
+	case "BeginTx":
+		return "开启事务"
 	case "Get":
 		if strings.Contains(strings.ToLower(b.raw(c.Fun)), "redis") {
 			return "读取 Redis 缓存"
@@ -130,6 +132,12 @@ func (b *flowFrame) guardCaption(s *ast.IfStmt, x *ast.BinaryExpr) (string, stri
 	c := b.guardCall(s, ident(x.X))
 	action := b.guardAction(c)
 	success := x.Op == token.EQL
+	if c != nil && ident(c.Fun) == "recover" {
+		if success {
+			return "是否未发生异常", ""
+		}
+		return "是否发生异常", ""
+	}
 	if !success && ast.Unparen(s.Cond) == x {
 		if label := b.failureAction(s.Body); label != "" {
 			action = label

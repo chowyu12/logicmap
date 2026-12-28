@@ -16,7 +16,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 		out[e.From] = append(out[e.From], e)
 	}
 	stage := make([]int, count+1)
-	result := &BusinessFlow{Entry: 1, Partial: f.Partial}
+	result := &BusinessFlow{Entry: 1, Partial: f.Partial, Reasons: f.Reasons}
 	// Only contract loops whose body has one entry and one continuation.
 	// Early returns and service boundaries stay visible in the outer graph.
 	loop := func(head int) []int {
@@ -36,7 +36,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 					continue
 				}
 				v := f.Nodes[e.To-1]
-				if v.ServiceLane != f.Nodes[head-1].ServiceLane || v.Resource != nil || v.Database != nil || stage[e.To] != 0 || v.Kind == "gRPC" || v.Kind == "候选" || v.Kind == "返回" || v.Kind == "待核实" || len(out[e.To]) == 0 {
+				if v.Kind == "类型判断" || v.Kind == "通道选择" || v.Kind == "并发" || v.ServiceLane != f.Nodes[head-1].ServiceLane || v.Resource != nil || v.Database != nil || stage[e.To] != 0 || v.Kind == "gRPC" || v.Kind == "候选" || v.Kind == "返回" || v.Kind == "待核实" || len(out[e.To]) == 0 {
 					return nil
 				}
 				ids = append(ids, e.To)
@@ -242,7 +242,7 @@ func stageCaption(api *API, steps []FlowNode) (string, string) {
 		return "gRPC", "调用下游服务执行“" + action + "”"
 	}
 	switch first.Kind {
-	case "数据库查询", "数据库写入", "Redis", "对象存储", "HTTP", "回调":
+	case "类型判断", "通道选择", "并发", "汇合", "异步结束", "数据库查询", "数据库写入", "Redis", "对象存储", "HTTP", "回调":
 		return first.Kind, first.Text
 	case "入口":
 		if api == nil {

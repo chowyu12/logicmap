@@ -47,7 +47,7 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 	var out strings.Builder
 	out.WriteString("flowchart TD\n")
 	if g.Flow.Partial {
-		out.WriteString("  %% 仅展示部分流程，请检查截断或复杂跳转\n")
+		fmt.Fprintln(&out, "  %% 部分流程未解析", strings.Join(g.Flow.Reasons, "、"))
 	}
 	lanes := map[string][]analysis.FlowNode{}
 	var order []string
@@ -64,7 +64,7 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 		for _, n := range lanes[name] {
 			left, right := "[", "]"
 			switch n.Kind {
-			case "判断", "循环", "候选":
+			case "判断", "类型判断", "通道选择", "循环", "候选":
 				left, right = "{", "}"
 			case "入口", "结束":
 				left, right = "([", "])"
@@ -173,7 +173,7 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 		"title":      func(id int) string { return f.Nodes[id-1].Text },
 	}).Parse(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LogicMap · {{title .Entry}}</title>
 <style>body{background:#f4f7fc;color:#203751;font:15px/1.6 system-ui;max-width:920px;margin:3em auto;padding:0 16px}article{background:white;border:1px solid #d9e3f2;border-left:5px solid #6288cf;border-radius:14px;padding:16px 22px;margin:16px 0;scroll-margin:16px;overflow-wrap:anywhere}article[data-role="数据访问"]{border-left:5px solid #159572}article[data-role="服务调用"]{border-left:5px solid #8859c8}article[data-role="业务判断"]{border-left:5px solid #cf8012}article:target{outline:2px solid #406afa}small,summary{color:#4c669b}summary{cursor:pointer}a{display:block;color:#2357c8;background:#f2f6ff;border-radius:6px;padding:7px 10px;margin-top:8px;text-decoration:none}a:hover{background:#e5edff}h3{margin:5px 0}details{padding:8px 0}li{margin:4px 0}#viewport{overflow:auto;max-height:72vh;margin-top:16px;border:1px solid #d9e3f2;border-radius:14px;background:#fff}#diagram{position:relative;margin:auto}#diagram b{position:absolute;top:0;height:100%;text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#f2f6ff;padding-top:10px;box-sizing:border-box;color:#39557c}#diagram b:nth-of-type(2){background:#f8f5fe}#diagram b:nth-of-type(3){background:#ecf9f6}#diagram a{position:absolute;width:246px;box-sizing:border-box;margin:0;background:white;border:1px solid #bbcdf1;border-left:4px solid #3968bf;color:#193652;overflow-wrap:anywhere;padding:9px 13px;font-size:14px;z-index:2}.queryFacts{font:12px/1.55 system-ui;text-align:left;color:#254766;margin-top:6px;border-top:1px solid #d9e3f2;padding-top:6px;overflow-wrap:anywhere}#diagram small{display:block}#diagram a:hover{outline:2px solid #406afa}#diagram a[data-role="数据访问"]{border-color:#159572}#diagram a[data-role="业务判断"]{border-color:#c48114}#routes{position:absolute;z-index:1;pointer-events:none}</style>
-<h2>{{title .Entry}}</h2>{{if .Overview}}服务总览 · 紫色实线表示调用，绿色虚线表示返回 · 网关记录按路径汇总，处理函数由源码推断{{else}}业务流程 · {{len .Nodes}} 个阶段 · 点击阶段展开判断和处理步骤{{end}}{{if .Partial}} · 部分流程未解析{{end}}
+<h2>{{title .Entry}}</h2>{{if .Overview}}服务总览 · 紫色实线表示调用，绿色虚线表示返回 · 网关记录按路径汇总，处理函数由源码推断{{else}}业务流程 · {{len .Nodes}} 个阶段 · 点击阶段展开判断和处理步骤{{end}}{{if .Partial}} · 部分流程未解析{{range .Reasons}} · {{.}}{{end}}{{end}}
 {{with bindings}}<details><summary>框架依赖 · {{len .}} 处调用</summary>{{range .}}<p><b>{{.Kind}} · {{.Instance}}{{if .Candidate}}（候选）{{end}}</b> · {{.Field}}.{{.Operation}}<br>{{.Module}} · {{.Use.Path}} L{{.Use.Line}}<br>注入位置 · {{.Init.Path}} L{{.Init.Line}}</p>{{end}}</details>{{end}}
 {{with live}}<details><summary>HTTP 路由 · {{len .Requests}} 个调用位置 · {{.Paths}} 条网关查询路径</summary>
 {{if .GatewayWarning}}<p>{{.GatewayWarning}}</p>{{end}}
@@ -342,7 +342,7 @@ func (f flowFormat) output(w io.Writer, g analysis.CallGraph, flow, jsonMode boo
 			}
 		}
 		if g.Flow.Partial {
-			fmt.Fprintln(w, "部分流程未解析，请核实。")
+			fmt.Fprintln(w, "部分流程未解析，请核实。", strings.Join(g.Flow.Reasons, "、"))
 		}
 		return nil
 	}

@@ -52,6 +52,7 @@ export function stageView(g, open = 0) {
     Edges: edges,
     Entry: map[core.Entry],
     Partial: stage.Partial,
+    Reasons: stage.Reasons,
     StageCount: stage.Nodes.length,
     Open: open,
   };
