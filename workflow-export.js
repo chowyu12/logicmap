@@ -12,6 +12,7 @@ function renderWorkflow() {
         From: ID,
         To: +link.hash.slice(2),
         Label: link.dataset.label,
+        Outcome: link.dataset.outcome,
         Transfer: link.dataset.transfer,
       });
     }
@@ -48,6 +49,13 @@ function renderWorkflow() {
         ? serviceLabel(a.dataset.text)
         : a.querySelector("h3").textContent,
     );
+    const guard = a.querySelector(".guards summary");
+    if (guard) {
+      const note = document.createElement("small");
+      note.textContent = "＋ " + guard.textContent;
+      card.append(note);
+      card.onclick = () => (guard.parentElement.open = true);
+    }
     const facts = a.querySelector(".queryFacts");
     if (facts) {
       card.append(facts.cloneNode(true));
@@ -119,7 +127,7 @@ function renderWorkflow() {
         x,
         y: y + 4,
         "text-anchor": "middle",
-        "font-size": 12,
+        "font-size": edges[i].Outcome?.length > 6 ? 11 : 12,
         stroke: "white",
         "stroke-width": 5,
         "paint-order": "stroke",

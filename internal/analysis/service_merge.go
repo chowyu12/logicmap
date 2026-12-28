@@ -33,7 +33,7 @@ func (w *serviceWalk) mergeAlternatives() {
 			pairs = append(pairs, p)
 			for i, e := range out[p.a] {
 				other := out[p.b][i]
-				if e.Label != other.Label || e.Task != other.Task || e.Transfer != other.Transfer {
+				if e.Outcome != other.Outcome || e.Label != other.Label || e.Task != other.Task || e.Transfer != other.Transfer {
 					return nil
 				}
 				pending = append(pending, pair{e.To, other.To})
@@ -111,7 +111,7 @@ func (w *serviceWalk) mergeAlternatives() {
 }
 
 func (w *serviceWalk) sameServiceStep(a, b FlowNode) bool {
-	if a.serviceCall != b.serviceCall || a.Kind != b.Kind || a.Text != b.Text || a.ServiceLane != b.ServiceLane || a.RPC != b.RPC || a.Registry != b.Registry || a.Callee != b.Callee || a.VersionNote != b.VersionNote || a.Deployment != b.Deployment || a.Candidate != b.Candidate || a.HTTP != nil || b.HTTP != nil || a.Boundary != nil || b.Boundary != nil || len(a.Accesses) != len(b.Accesses) {
+	if a.guardResult != b.guardResult || a.serviceCall != b.serviceCall || a.Kind != b.Kind || a.Text != b.Text || a.ServiceLane != b.ServiceLane || a.RPC != b.RPC || a.Registry != b.Registry || a.Callee != b.Callee || a.VersionNote != b.VersionNote || a.Deployment != b.Deployment || a.Candidate != b.Candidate || a.HTTP != nil || b.HTTP != nil || a.Boundary != nil || b.Boundary != nil || len(a.Accesses) != len(b.Accesses) {
 		return false
 	}
 	x, y := w.methods[a.Function], w.methods[b.Function]

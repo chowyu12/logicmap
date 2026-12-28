@@ -138,7 +138,8 @@ export function workflowLayout(graph, nodes, edges, compact = false) {
         });
       });
       rows.push({ top, bottom: top + height });
-      top += height + (compact ? 36 : 46);
+      const decision = compact && buckets.some((list) => list[j]?.Kind === "判断");
+      top += height + (decision ? 52 : compact ? 36 : 46);
     }
   }
   // Give alternative returns their own landing ports on a shared response.
@@ -180,22 +181,36 @@ export function workflowLayout(graph, nodes, edges, compact = false) {
     const y2 =
       rows[b.row].top - (compact ? 18 : 24) + offset * (compact ? 10 : 16);
     const long = b.row !== a.row + 1;
-    const y1 = long ? rows[a.row].bottom + (compact ? 18 : 22) : y2;
+    const y1 = long || (compact && e.Outcome) ? rows[a.row].bottom + (compact ? 18 : 22) : y2;
+    // Two output ports keep the branch results beside their own decision,
+    // even when several early returns share the same distant destination.
+    const result = compact && e.Outcome;
+    const side = e.Label === "是" ? 1 : -1;
+    const exitX = result ? a.x + side * pitch * 0.235 : a.x;
     const points = [
-      { x: a.x, y: start },
-      { x: a.x, y: y1 },
+      { x: exitX, y: start },
+      { x: exitX, y: y1 },
     ];
     if (long) {
       const x = Math.max(
         8,
         Math.min(
           lanes.length * pitch - 8,
-          (a.lane + (a.lane <= b.lane ? 1 : 0)) * pitch + ((i % 3) - 1) * 5,
+          (a.lane + ((result && a.lane === b.lane ? side > 0 : a.lane <= b.lane) ? 1 : 0)) * pitch + ((i % 3) - 1) * 5,
         ),
       );
       points.push({ x, y: y1 }, { x, y: y2 });
     }
+    if (result && !long) points.push({ x: exitX, y: y2 });
     points.push({ x: port, y: y2 }, { x: port, y: end });
+    if (result) {
+      const label = e.Label + " · " + result;
+      return {
+        points, label, x: exitX, y: y1,
+        width: Math.min(pitch / 2 - 10, result.length * (result.length > 6 ? 11 : 12) + 28),
+        color: side > 0 ? "#087860" : "#a55514",
+      };
+    }
     const label = [
       e.Label,
       e.Transfer === "call"

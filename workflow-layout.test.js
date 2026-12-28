@@ -250,3 +250,21 @@ test("early exit labels stay at the condition instead of stacking at a shared re
   assert.ok(paths[0].y < paths[2].y);
   assert.ok(Math.abs(paths[0].x - paths[1].x) > paths[0].width);
 });
+
+test("service outcomes leave separate ports at the decision", () => {
+  const nodes = ["判断", "gRPC", "结束"].map((Kind, i) => ({
+    Kind, ID: i + 1, ServiceLane: "a",
+  }));
+  const boxes = nodes.map((_, i) => ({width: 212, height: 60, x: 0, y: i}));
+  const edges = [
+    {From: 1, To: 3, Label: "是", Outcome: "返回空字段"},
+    {From: 1, To: 2, Label: "否", Outcome: "查询记录"},
+    {From: 2, To: 3},
+  ];
+  const {paths: [yes, no]} = workflowLayout({node: id => boxes[id-1]}, nodes, edges, true);
+  assert.equal(yes.label, "是 · 返回空字段");
+  assert.equal(no.label, "否 · 查询记录");
+  assert.equal(yes.y, no.y);
+  assert.ok(yes.x - yes.width / 2 > no.x + no.width / 2);
+  assert.ok(yes.y < boxes[1].y - boxes[1].height / 2);
+});

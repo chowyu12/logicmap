@@ -7,7 +7,7 @@ import (
 )
 
 var decisionTerms = map[string]string{
-	"mock": "模拟", "member": "会员", "employee": "员工", "no": "编号",
+	"fields": "字段", "mock": "模拟", "member": "会员", "employee": "员工", "no": "编号",
 	"pending": "待处理", "disabled": "已停用", "data": "数据", "in": "请求",
 	"input": "输入", "output": "输出", "actual": "实际", "expected": "预期",
 }

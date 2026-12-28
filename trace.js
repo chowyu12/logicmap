@@ -537,9 +537,10 @@ function render(g, entry, restore) {
  ${item.VersionNote ? `<small>${esc(item.VersionNote)}</small>` : ""}
  ${item.Resource ? resourceReport(item.Resource) : item.Database ? databaseReport(item.Database) : ""}
  ${item.Steps ? `<button data-open-stage>展开阶段 · ${item.Steps.length} 个核心步骤</button>` : ""}
+         ${item.Guards?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>前置检查 · ${item.Guards.length}</summary>${item.Guards.map(d => `<p>${esc(d.Text)}<small>${where({...nodes[d.Function], Line:d.Line})}</small></p>`).join("")}</details>` : ""}
          ${item.Details?.length ? `<details class="flowDetails" ${expand ? "open" : ""}><summary>查看细节 · ${item.Details.length} 步</summary><small>点击任一步，在完整流程中定位</small>${item.Details.map((d) => `<button data-detail="${d.ID}"><small>${esc(d.Kind)} · L${d.Line}</small> ${esc(d.Text)}</button>`).join("")}</details>` : ""}
          <small>${item.Kind === "并发" ? "按启动位置查看任务" : links.length ? "接下来" : "当前路径结束"}</small>
-         ${links.map((e) => (e.Task ? `<button data-jump="${e.To}">${esc(e.Label)} · ${esc(e.Task)}</button>` : `<button data-jump="${e.To}">${esc([e.Label, e.Transfer === "call" ? (item.Kind === "HTTP" ? "HTTP 调用" : "gRPC 调用") : e.Transfer === "return" ? "返回 " + flow.Nodes[e.To - 1].ServiceLane : ""].filter(Boolean).join(" · ") || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`)).join("")}</div>`,
+         ${links.map((e) => (e.Task ? `<button data-jump="${e.To}">${esc(e.Label)} · ${esc(e.Task)}</button>` : `<button data-jump="${e.To}">${esc([e.Label, e.Outcome, e.Transfer === "call" ? (item.Kind === "HTTP" ? "HTTP 调用" : "gRPC 调用") : e.Transfer === "return" ? "返回 " + flow.Nodes[e.To - 1].ServiceLane : ""].filter(Boolean).join(" · ") || "继续")} → ${esc(flow.Nodes[e.To - 1].Text)}</button>`)).join("")}</div>`,
             );
             const reverse = panel.querySelector("[data-redis-reverse]");
             if (reverse)

@@ -91,6 +91,9 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 			if len(n.Steps) > 0 {
 				label = fmt.Sprintf("阶段 %d · %s", n.ID, label)
 			}
+			if len(n.Guards) > 0 {
+				label += fmt.Sprintf(" · 前置检查 %d 项", len(n.Guards))
+			}
 			if len(n.Details) > 0 {
 				label += fmt.Sprintf(" · 折叠 %d 步", len(n.Details))
 			}
@@ -111,6 +114,9 @@ func writeFlow(w io.Writer, g analysis.CallGraph) error {
 	}
 	for _, e := range g.Flow.Edges {
 		label := e.Label
+		if e.Outcome != "" {
+			label += " · " + e.Outcome
+		}
 		if e.Task != "" {
 			label += " · " + e.Task
 		}
@@ -187,6 +193,7 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 <nav>{{range .Nodes}}{{if .Callee}}<a href="#s{{.ID}}">{{.ServiceLane}} → {{.Callee}} · {{if .RPC}}{{.RPC}}{{else}}{{.Text}}{{end}}</a> {{end}}{{end}}</nav><section id="viewport"><div id="diagram" data-overview="{{.Overview}}"><svg id="routes" width="0" height="0"><defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#8294ad"/></marker></defs></svg></div></section>
 {{range .Nodes}}<article id="s{{.ID}}" data-text="{{.Text}}{{if .HTTP}} · 数据访问 {{len .Accesses}} 项{{else}}{{range .Accesses}} · {{.Text}}{{end}}{{end}}" data-service="{{.ServiceLane}}" data-role="{{.Lane}}" data-kind="{{.Kind}}" data-external="{{if or .Resource .Database}}true{{else}}false{{end}}" data-candidate="{{.Candidate}}"><small>阶段 {{.ID}} · {{.Lane}} · {{.Kind}} · L{{.Line}}{{if gt .EndLine .Line}}–{{.EndLine}}{{end}}{{if .Candidate}} · 候选{{end}}</small><h3>{{if .Callee}}{{.ServiceLane}} → {{.Callee}} · {{if .RPC}}{{.RPC}}{{else}}{{.Text}}{{end}} · {{end}}{{.Text}}</h3>
 {{with queryLines .}}<div class="queryFacts">{{range .}}<div>{{.}}</div>{{end}}</div>{{end}}
+{{with .Guards}}<details class="guards"><summary>前置检查 · {{len .}}</summary>{{range .}}<p>{{.Text}} · L{{.Line}}</p>{{end}}</details>{{end}}
 {{with .Sources}}<details><summary>已合并 {{len .}} 处相同路径</summary>{{range .}}<p>{{.Path}} · L{{.Line}}</p>{{end}}</details>{{end}}
 {{with .Registry}}<p>gRPC 注册名 · {{.}}</p>{{end}}{{with .Deployment}}<p>{{.}}</p>{{end}}{{with .HTTP}}<p>{{.Note}}</p><details><summary>HTTP 实现依据</summary><ol>{{range .Steps}}<li>{{.Name}} · {{.Path}} L{{.Line}}</li>{{end}}</ol></details>{{end}}
 {{range .Accesses}}<details open><summary>{{.Text}} · L{{.Line}}</summary>
@@ -201,7 +208,7 @@ func writeFlowHTML(w io.Writer, f, core *analysis.BusinessFlow, live *analysis.L
 {{range paths .ID}}{{if .Label}}<small>{{.Label}} → 步骤 {{.To}} · {{(step .To).Text}}</small><br>{{end}}{{end}}
 {{if .Details}}<details><summary>展开细节 · {{len .Details}} 步</summary><ul>{{range .Details}}<li><small>{{.Kind}} · L{{.Line}}{{if gt .EndLine .Line}}–{{.EndLine}}{{end}}</small> {{.Text}}</li>{{end}}</ul></details>{{end}}
 {{end}}{{end}}</details>{{end}}
-{{range links .ID}}<a data-transfer="{{.Transfer}}" data-label="{{.Label}}" href="#s{{.To}}">{{if .Label}}{{.Label}} {{end}}{{if .Task}}{{.Task}}{{else if eq .Transfer "call"}}{{if eq (kind .From) "HTTP"}}HTTP{{else}}gRPC{{end}} 调用{{else if eq .Transfer "return"}}返回结果{{else if not .Label}}继续{{end}} → {{.To}} · {{title .To}}</a>{{end}}</article>{{end}}<script type="module">{{viewer}}</script></html>`))
+{{range links .ID}}<a data-transfer="{{.Transfer}}" data-label="{{.Label}}" data-outcome="{{.Outcome}}" href="#s{{.To}}">{{if .Label}}{{.Label}} {{end}}{{if .Outcome}}{{.Outcome}} {{end}}{{if .Task}}{{.Task}}{{else if eq .Transfer "call"}}{{if eq (kind .From) "HTTP"}}HTTP{{else}}gRPC{{end}} 调用{{else if eq .Transfer "return"}}返回结果{{else if not .Label}}继续{{end}} → {{.To}} · {{title .To}}</a>{{end}}</article>{{end}}<script type="module">{{viewer}}</script></html>`))
 	return t.Execute(w, f)
 }
 

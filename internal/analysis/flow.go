@@ -22,6 +22,8 @@ type BusinessFlow struct {
 // ClientBoundary is evidence at the typed call site, not a resolved RPC.
 type ClientBoundary struct{ Module, Receiver, Method string }
 type FlowNode struct {
+	guardResult                 string
+	Guards                      []FlowNode `json:",omitempty"`
 	serviceCall                 string
 	Sources                     []Location      `json:",omitempty"`
 	Registry                    string          `json:",omitempty"`
@@ -50,6 +52,7 @@ type FlowNode struct {
 	Candidate                   bool
 }
 type FlowLink struct {
+	Outcome  string `json:",omitempty"`
 	Task     string `json:",omitempty"`
 	Transfer string `json:",omitempty"`
 	From, To int

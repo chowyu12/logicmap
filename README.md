@@ -577,6 +577,10 @@ App 在识别出多下游服务或存在跨服务并发任务时默认打开「�
 
 工作区中同一服务有多份源码时，服务总览会合并实现、分支和访问证据一致的候选路径。节点标注来源数量，点击可核对文件和行号。查询不同表或处理逻辑不同的路径仍分开展示。这个合并仅影响总览，调用树保留各个候选实现。
 
+服务总览把登录检查、参数校验和单纯的异常返回收进后续节点的「前置检查」。点击节点可核对条件、处理结果和行号。成功返回空列表、选择缓存、降级或触发其他调用的业务分支仍显示在图中。分支标签展示静态推断的处理结果，例如「是 · 返回空字段」「否 · 查询记录」。尝试入队不代表已写入队列。
+
+CLI 使用 `-flow-services` 导出带结果的 Mermaid，配合 `-flow-html` 可点击展开检查。JSON 中 `Guards` 保存折叠的检查，连线的 `Label` 保留是或否，`Outcome` 表示处理结果。
+
 ```sh
 ./bin/logicmap api trace GET /reports -flow-services ./gateway ./service
 ./bin/logicmap api trace GET /reports -flow-services -flow-html ./gateway ./service > services.html

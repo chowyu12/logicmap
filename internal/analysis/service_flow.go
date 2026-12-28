@@ -99,6 +99,7 @@ func (b *flowBuilder) serviceProjection(incoming [][]int) *BusinessFlow {
 		})
 	}
 	w.mergeAlternatives()
+	w.foldServiceGuards()
 	return &w.BusinessFlow
 }
 func (w *serviceWalk) add(i int, at ast.Node, kind, text string, next int) int {
@@ -276,7 +277,7 @@ func isErrorCheck(e ast.Expr) bool {
 	test, ok := e.(*ast.BinaryExpr)
 	return ok && test.Op == token.NEQ && ident(test.Y) == "nil" && strings.HasSuffix(strings.ToLower(ident(test.X)), "err")
 }
-func (w *serviceWalk) statement(i int, s ast.Stmt, next, ret int) int {
+func (w *serviceWalk) statement(i int, s ast.Stmt, next, ret int, before, after []ast.Stmt) int {
 	if s == nil {
 		return next
 	}
@@ -286,8 +287,8 @@ func (w *serviceWalk) statement(i int, s ast.Stmt, next, ret int) int {
 	case *ast.ReturnStmt:
 		return w.expr(i, x, ret)
 	case *ast.IfStmt:
-		yes := w.statement(i, x.Body, next, ret)
-		no := w.statement(i, x.Else, next, ret)
+		yes := w.statement(i, x.Body, next, ret, nil, nil)
+		no := w.statement(i, x.Else, next, ret, nil, nil)
 		// Suppress ordinary early error exits, but keep branches that decide which
 		// service runs. A return with no RPC is not another parallel task.
 		if yes == ret && x.Else == nil && (next == ret || isErrorCheck(x.Cond)) {
@@ -296,8 +297,14 @@ func (w *serviceWalk) statement(i int, s ast.Stmt, next, ret int) int {
 		if yes != no {
 			frame := flowFrame{flowBuilder: w.flowBuilder, id: i, logicReader: logicReader{f: w.methods[i].src}, names: map[string]string{}}
 			head := w.add(i, x.Cond, "判断", frame.decision(x.Cond), 0)
-			w.link(head, yes, "是")
-			w.link(head, no, "否")
+			frame.prior = before
+			result, guard := frame.serviceExit(x)
+			if yes == ret && x.Else == nil {
+				w.Nodes[head-1].guardResult = guard
+			}
+			result, other := frame.serviceOutcomes(x, after, result)
+			w.branch(head, yes, "是", result)
+			w.branch(head, no, "否", other)
 			next = head
 		}
 		next = w.expr(i, x.Cond, next)
@@ -474,7 +481,7 @@ func (w *serviceWalk) block(i int, list []ast.Stmt, next, ret int) int {
 			w.Partial = true
 			return next
 		}
-		next = w.statement(i, list[j], next, ret)
+		next = w.statement(i, list[j], next, ret, list[:j], list[j+1:])
 		wait := waitCall(list[j])
 		if wait == nil || receiver(wait) == "" {
 			continue
