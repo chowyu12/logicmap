@@ -169,6 +169,9 @@ func (s shardScope) lookup(p liveProfile) shardResult {
 
 func (l *shardLookup) resolve(rule *shardRule, cfg *redisConfigs, f *source) shardResult {
 	var result shardResult
+	if l.configOnly {
+		return localApolloInfo(cfg.files(f), rule, l.configEnv)
+	}
 	if l.auto != nil {
 		return l.auto.resolve(rule, cfg.files(f))
 	}

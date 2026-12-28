@@ -45,7 +45,7 @@ func apiCommand(args []string, w io.Writer) error {
 	if op == "trace" {
 		flags.StringVar(&shardValues, "shard-values", "", "进入分表分支的数字串，逗号分隔")
 		flags.StringVar(&shardConfig, "shard-config", "", "本地分表映射文件")
-		flags.StringVar(&shardProfile, "shard-profile", "", "只读获取 Apollo 分表映射的本机配置名（auto 自动发现，auto:环境 指定环境，direct:名称 直连）")
+		flags.StringVar(&shardProfile, "shard-profile", "", "只读获取 Apollo 分表映射的本机配置名（config:环境 仅看本地配置，auto 自动发现，auto:环境 指定环境，direct:名称 直连）")
 		format.bind(flags)
 		flags.StringVar(&live, "live", "", "实时追踪配置名称")
 		flags.StringVar(&httpConfig, "http-config", "", "HTTP 路由与部署快照文件")

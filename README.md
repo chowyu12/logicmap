@@ -306,6 +306,12 @@ logicmap api trace POST /orders -db -shard-values 20143,20211 -shard-profile def
 
 多个来源可用 `{"sources":[...]}` 包装。命令适配器方式复用本机私有配置的 `discovery.appKeys` 和 `shards` 只读命令，支持 `{{app}}`、`{{namespace}}`、`{{prefix}}`。命令的 `rows` 指向由 `key`、`value` 组成的数组。缺失、冲突、脱敏或非法表名会保留未确认状态。结果代表给定输入下的查询分支，不验证线上缓存命中或 SQL 执行。
 
+#### 仅看本地 Apollo 配置
+
+在 App「分表定位」选择「仅看本地 Apollo 配置」，可输入环境名或留空查看各环境。CLI 使用 `logicmap api trace POST /orders -db -shard-profile config:prd ./workspace`，也可将 `config:prd` 改成 `config:` 列出各环境。函数追踪同样支持该参数。
+
+此模式只显示下游模块的本地文件、应用 ID、服务地址和目标命名空间的订阅情况。无需输入分表值，不连接 Apollo，不读取发布值，不下载依赖。服务地址仅显示协议、主机和端口，动态表名保留未确认状态。
+
 #### 从工作区自动发现 Apollo
 
 在可信工作区打开 App 的「分表定位」，选择「自动发现 Apollo · 只读」，点击「解析分表」。环境和分表值都可留空。CLI 的 `api trace` 和 `trace` 共用同一套解析，不需要创建本机 profile、导入快照或连接 Kubernetes。

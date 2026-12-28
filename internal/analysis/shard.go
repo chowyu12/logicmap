@@ -515,11 +515,13 @@ func (b *flowBuilder) shardSource(id int, arg ast.Expr) *shardRule {
 }
 
 type shardLookup struct {
-	auto    *apolloDiscovery
-	docs    []configDoc
-	profile liveProfile
-	values  []string
-	cache   map[shardScope]shardResult
+	configOnly bool
+	configEnv  string
+	auto       *apolloDiscovery
+	docs       []configDoc
+	profile    liveProfile
+	values     []string
+	cache      map[shardScope]shardResult
 }
 type shardRow struct{ Key, Value string }
 
@@ -541,6 +543,18 @@ func (o *TraceOptions) initShards() error {
 				l.values = append(l.values, code)
 			}
 		}
+	}
+	if env, ok := strings.CutPrefix(o.ShardProfile, "config:"); ok {
+		if env != "" && !profileName.MatchString(env) {
+			return fmt.Errorf("配置环境名无效")
+		}
+		if o.ShardConfig != "" || o.FetchDeps || o.LiveProfile != "" {
+			return fmt.Errorf("仅看本地配置不能与映射导入、下载或实时查询混用")
+		}
+		l.configOnly, l.configEnv = true, env
+		o.shards = l
+		o.Logic = true
+		return nil
 	}
 	if o.ShardConfig != "" {
 		docs, err := readConfigFile(o.ShardConfig, "本地分表映射")
@@ -615,7 +629,9 @@ func (b *flowBuilder) describeShard(q *DatabaseQuery, id int, s *shardRule) {
 		return
 	}
 	q.Shard = true
-	q.Rules = append(q.Rules, s.loading...)
+	if b.resolver.config.shards == nil || !b.resolver.config.shards.configOnly {
+		q.Rules = append(q.Rules, s.loading...)
+	}
 	q.ShardSource = s.namespace + " / " + s.prefix + "*"
 	q.Rules = append(q.Rules, fmt.Sprintf("分表规则 · %s 前 %d 位转十进制整数，偏移 %+d 得到 %s", field, s.width, s.offset, s.idField),
 		fmt.Sprintf("选表 · %s / %s* 中按 %s 匹配，读取 %s", s.namespace, s.prefix, s.idField, s.tableField),
