@@ -70,7 +70,8 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 				}
 			}
 		} else if first.Kind == "业务处理" || first.Kind == "处理" || first.Kind == "返回" || first.Kind == "判定规则" {
-			for len(ids) < 5 {
+			// Keep an optional update visible even when the next decision is long.
+			for first.optional == "" && len(ids) < 5 {
 				tail := ids[len(ids)-1]
 				if len(out[tail]) != 1 {
 					break
@@ -80,7 +81,7 @@ func (f *BusinessFlow) StageFlow(api *API) *BusinessFlow {
 					break
 				}
 				v := f.Nodes[id-1]
-				if v.ServiceLane != first.ServiceLane {
+				if v.optional != "" || v.ServiceLane != first.ServiceLane {
 					break
 				}
 				if first.Kind == "业务处理" && f.Nodes[tail-1].Kind == "业务处理" {

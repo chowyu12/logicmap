@@ -40,6 +40,8 @@ type FlowNode struct {
 	Details                     []FlowNode      `json:",omitempty"`
 	resume                      int
 	errorWrap                   bool
+	Guard                       string `json:",omitempty"`
+	optional                    string
 	ID, Function, Line, EndLine int
 	Kind, Text                  string
 	Candidate                   bool
@@ -69,6 +71,8 @@ type flowFrame struct {
 	logicReader
 	id, ret, brk, cont int
 	names              map[string]string
+	prior              []ast.Stmt
+	retryLoop          bool
 }
 
 func (b *flowFrame) node(n ast.Node, kind, text string, next int) int {
@@ -313,7 +317,10 @@ func (b *flowFrame) block(list []ast.Stmt, next int) int {
 				}
 			}
 		}
+		prior := b.prior
+		b.prior = list[:i]
 		next = b.statement(s, next)
+		b.prior = prior
 	}
 	return next
 }
@@ -351,7 +358,7 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 				lookup = true
 			}
 		}
-		choice := b.test(s.Cond, text, yes, no)
+		choice := b.test(s, s.Cond, text, yes, no)
 		if !lookup {
 			return b.statement(s.Init, choice)
 		}
@@ -378,6 +385,7 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 		}
 		inner := *b
 		inner.brk = next
+		_, inner.retryLoop = st.(*ast.ForStmt)
 		inner.cont = b.statement(post, top)
 		b.link(head, inner.block(body.List, inner.cont), "是")
 		if _, ok := s.(*ast.RangeStmt); ok || cond != nil {
@@ -392,6 +400,7 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 		head := b.node(s, "判断", title, 0)
 		inner := *b
 		inner.brk = next
+		inner.retryLoop = false
 		fallback := false
 		for _, cl := range s.Body.List {
 			c := cl.(*ast.CaseClause)
@@ -907,18 +916,19 @@ func isBooleanTable(rows []LogicStep) bool {
 
 // Preserve short-circuit evaluation and route each predicate result to
 // the matching arm of the caller instead of duplicating its condition.
-func (b *flowFrame) test(e ast.Expr, text string, yes, no int) int {
+func (b *flowFrame) test(s *ast.IfStmt, e ast.Expr, text string, yes, no int) int {
+
 	if x, ok := e.(*ast.BinaryExpr); ok {
 		switch x.Op {
 		case token.LAND:
-			return b.test(x.X, b.phrase(x.X), b.test(x.Y, b.phrase(x.Y), yes, no), no)
+			return b.test(s, x.X, b.phrase(x.X), b.test(s, x.Y, b.phrase(x.Y), yes, no), no)
 		case token.LOR:
-			return b.test(x.X, b.phrase(x.X), yes, b.test(x.Y, b.phrase(x.Y), yes, no))
+			return b.test(s, x.X, b.phrase(x.X), yes, b.test(s, x.Y, b.phrase(x.Y), yes, no))
 		}
 	}
 	if x, ok := e.(*ast.UnaryExpr); ok && x.Op == token.NOT {
 		if _, ok := x.X.(*ast.CallExpr); ok {
-			return b.test(x.X, b.phrase(x.X), no, yes)
+			return b.test(s, x.X, b.phrase(x.X), no, yes)
 		}
 	}
 	if c, ok := e.(*ast.CallExpr); ok {
@@ -949,7 +959,18 @@ func (b *flowFrame) test(e ast.Expr, text string, yes, no int) int {
 			}
 		}
 	}
+	if label := errorCategory(e); label != "" {
+		text = label
+	}
 	choice := b.node(e, "判断", text, 0)
+	if x, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && isErrorGuard(x) {
+		v := &b.Nodes[choice-1]
+		v.Guard = "failure"
+		if x.Op == token.EQL {
+			v.Guard = "success"
+		}
+		v.Text, v.optional = b.guardCaption(s, x)
+	}
 	b.link(choice, yes, "是")
 	b.link(choice, no, "否")
 	return b.callsIn(e, choice)

@@ -213,6 +213,10 @@ func conditionLabel(s string) string {
 	if _, cond, ok := strings.Cut(s, "，判断"); ok {
 		s = cond
 	}
+	// The compacted arms already state the effect of the guard.
+	if predicate, _, ok := strings.Cut(s, "，"); ok && (strings.HasSuffix(predicate, "是否失败") || strings.HasSuffix(predicate, "是否成功")) {
+		s = predicate
+	}
 	return strings.ReplaceAll(s, "是否", "")
 }
 func conditionalCaption(cond, action string) string {

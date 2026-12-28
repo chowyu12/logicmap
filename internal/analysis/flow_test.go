@@ -150,7 +150,7 @@ func TestCorePreservesOutcomesAndFallback(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	for _, want := range []string{"库存不足", "完成", "上一步是否出错", "保存订单"} {
+	for _, want := range []string{"库存不足", "完成", "失败则重试", "保存订单"} {
 		if !strings.Contains(strings.Join(visible, ","), want) {
 			t.Fatal(want, visible)
 		}

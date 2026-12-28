@@ -16,6 +16,7 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 		in[e.To] = append(in[e.To], e.From)
 	}
 	skip := make([]int, n+1)
+	conditional := map[int]string{}
 	rpcNames := map[string]bool{}
 	for _, v := range f.Nodes {
 		if v.Kind == "gRPC" {
@@ -47,9 +48,13 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 			continue
 		}
 		failed, ok := out[id][0].To, out[id][1].To
-		switch v.Text {
-		case "上一步是否出错":
-		case "上一步是否成功", "校验请求", "校验参数", "参数有效":
+		guard := v.Guard
+		if guard == "" {
+			guard = v.Text
+		}
+		switch guard {
+		case "failure", "上一步是否出错":
+		case "success", "上一步是否成功", "校验请求", "校验参数", "参数有效":
 			failed, ok = ok, failed
 		default:
 			// Only explicit invalid-input exits count as parameter guards.
@@ -59,8 +64,13 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 				continue
 			}
 		}
+		if v.optional != "" && f.optionalJoin(v, failed, ok, out, in) {
+			skip[id] = ok
+			conditional[ok] = v.optional
+			continue
+		}
 		validation := len(in[id]) == 1 && strings.HasPrefix(f.Nodes[in[id][0]-1].Text, "校验")
-		if f.failureOnly(failed, ok, out, in, strings.HasPrefix(v.Text, "上一步") && !validation) {
+		if f.failureOnly(failed, ok, out, in, (v.Guard != "" || strings.HasPrefix(guard, "上一步")) && !validation) {
 			skip[id] = ok
 		}
 	}
@@ -76,11 +86,11 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 		}
 		return i
 	}
+	titles := map[int]string{}
 	// Group a short linear run of actions. Keep every action in the
 	// caption and never cross a join, a decision or a function boundary.
-	titles := map[int]string{}
 	for _, v := range f.Nodes {
-		if v.Kind != "处理" || v.Candidate || skip[v.ID] != 0 {
+		if v.Kind != "处理" || v.Candidate || skip[v.ID] != 0 || conditional[v.ID] != "" {
 			continue
 		}
 		text := v.Text
@@ -88,7 +98,7 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 		for k := 0; k < 2 && len(out[current]) == 1; k++ {
 			id := out[current][0].To
 			next := f.Nodes[id-1]
-			if len(in[id]) != 1 || len(out[id]) != 1 || skip[id] != 0 || next.Kind != "处理" || next.Function != v.Function || next.Candidate || id <= current || len([]rune(text+next.Text)) > 48 {
+			if conditional[id] != "" || len(in[id]) != 1 || len(out[id]) != 1 || skip[id] != 0 || next.Kind != "处理" || next.Function != v.Function || next.Candidate || id <= current || len([]rune(text+next.Text)) > 48 {
 				break
 			}
 			text += " → " + next.Text
@@ -104,7 +114,10 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 	for i := 0; i < len(queue); i++ {
 		id := queue[i]
 		v := f.Nodes[id-1]
-		if text := titles[id]; text != "" {
+		if text := conditional[id]; text != "" {
+			v.Text = text
+			v.optional = text
+		} else if text := titles[id]; text != "" {
 			v.Text = text
 		}
 		v.SourceID = id
@@ -241,4 +254,29 @@ func (f *BusinessFlow) failureOnly(start, ok int, out [][]FlowLink, in [][]int, 
 		return true
 	}
 	return visit(start)
+}
+
+// Optional enrichment can be shown as one conditional step only when the
+// log-only arm rejoins it immediately. Never contract a distinct return.
+func (f *BusinessFlow) optionalJoin(v FlowNode, failed, ok int, out [][]FlowLink, in [][]int) bool {
+	safe := func(id int) bool {
+		n := f.Nodes[id-1]
+		return n.Function == v.Function && !flowBoundary(n) && n.ServiceLane == v.ServiceLane
+	}
+	if !safe(ok) || !safe(failed) {
+		return false
+	}
+	target := f.Nodes[ok-1]
+	logJoins := func(id, join int) bool {
+		return safe(id) && f.Nodes[id-1].Kind == "日志" && len(out[id]) == 1 && out[id][0].To == join
+	}
+	if target.Kind == "处理" && len(in[ok]) == 1 && len(out[ok]) == 1 {
+		return logJoins(failed, out[ok][0].To)
+	}
+	// err != nil && !errors.Is(err, ErrNotFound), else if item != nil.
+	if target.Kind != "判断" || !strings.HasSuffix(target.Text, "不等于空") || len(in[ok]) != 2 || len(out[ok]) != 2 || out[ok][1].Label != "否" {
+		return false
+	}
+	check := f.Nodes[failed-1]
+	return check.Kind == "判断" && check.Text == "是否未查到记录" && len(out[failed]) == 2 && out[failed][0].To == ok && out[failed][0].Label == "是" && logJoins(out[failed][1].To, out[ok][1].To)
 }

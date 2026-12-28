@@ -61,7 +61,7 @@ function detailLabel(steps) {
   if (steps.some((s) => /校验|解析请求参数|参数无效/.test(s.Text)))
     labels.push("校验");
   if (steps.some((s) => s.Kind === "日志")) labels.push("日志");
-  if (steps.some((s) => s.Kind === "异常" || s.Text === "上一步是否出错"))
+  if (steps.some((s) => s.Kind === "异常" || s.Guard || s.Text === "上一步是否出错"))
     labels.push("异常");
   return labels.join("、") || "细节";
 }

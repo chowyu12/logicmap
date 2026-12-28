@@ -218,7 +218,8 @@ var terms = map[string]string{
 	"nil":        "空",
 }
 
-func words(name string) string {
+func words(name string) string { return translateWords(name, nil) }
+func translateWords(name string, extra map[string]string) string {
 	switch strings.ToLower(name) {
 	case "pagesize":
 		return "每页条数"
@@ -244,7 +245,9 @@ func words(name string) string {
 			return
 		}
 		w := string(r[start:i])
-		if zh := terms[strings.ToLower(w)]; zh != "" {
+		if zh := extra[strings.ToLower(w)]; zh != "" {
+			out.WriteString(zh)
+		} else if zh := terms[strings.ToLower(w)]; zh != "" {
 			out.WriteString(zh)
 		} else {
 			out.WriteString(w)
@@ -314,11 +317,11 @@ func (b *flowFrame) phrase(e ast.Expr) string {
 		if shortName(v.Y) == "ErrNoRows" {
 			y = "未查到记录"
 		}
-		if ident(v.Y) == "nil" && (v.Op == token.NEQ || v.Op == token.EQL) && strings.HasSuffix(strings.ToLower(ident(v.X)), "err") {
+		if isErrorGuard(v) {
 			if v.Op == token.NEQ {
-				return "上一步是否出错"
+				return "操作是否失败"
 			}
-			return "上一步是否成功"
+			return "操作是否成功"
 		}
 		if v.Op == token.LOR || v.Op == token.LAND {
 			l, ok := v.X.(*ast.BinaryExpr)
