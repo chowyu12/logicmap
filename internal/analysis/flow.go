@@ -39,6 +39,7 @@ type FlowNode struct {
 	SourceID                    int             `json:",omitempty"`
 	Details                     []FlowNode      `json:",omitempty"`
 	resume                      int
+	errorWrap                   bool
 	ID, Function, Line, EndLine int
 	Kind, Text                  string
 	Candidate                   bool
@@ -490,7 +491,12 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 				if ident(c.Fun) == "make" {
 					return next
 				}
-				return b.callsInArgs(c, b.node(s, "处理", b.phrase(c), next))
+				step := b.node(s, "处理", b.phrase(c), next)
+				if sel, ok := c.Fun.(*ast.SelectorExpr); ok && len(c.Args) > 0 && (sel.Sel.Name == "Wrap" || sel.Sel.Name == "Wrapf") && strings.HasSuffix(strings.ToLower(ident(c.Args[0])), "err") {
+					pkg := b.f.imports[ident(sel.X)]
+					b.Nodes[step-1].errorWrap = path.Base(pkg) == "errors"
+				}
+				return b.callsInArgs(c, step)
 			}
 			if len(s.Lhs) == 1 {
 				if ix, ok := s.Lhs[0].(*ast.IndexExpr); ok {
@@ -566,7 +572,7 @@ func (b *flowFrame) statement(st ast.Stmt, next int) int {
 }
 
 func (b *flowFrame) logCall(c *ast.CallExpr) bool {
-	name := shortName(c.Fun)
+	name := strings.TrimSuffix(shortName(c.Fun), "Lazy")
 	return (isLog(name) || name == "Println" || name == "Printf" || name == "Print") && strings.Contains(strings.ToLower(b.raw(c.Fun)), "log")
 }
 func quiet(c *ast.CallExpr) bool {
@@ -608,7 +614,26 @@ func (b *flowFrame) callsInArgs(c *ast.CallExpr, next int) int {
 		}
 		next = b.callsIn(c.Args[i], next)
 	}
-	return b.callsIn(c.Fun, next)
+	// A chained logger can expand an entire context-building function
+	// ahead of the log node. Keep it in the full graph, but let the core
+	// projection resume at the arguments (which can have business effects).
+	before := len(b.Nodes)
+	entry := b.callsIn(c.Fun, next)
+	if entry != next && b.logCall(c) {
+		if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+			switch shortNameFromCall(sel.X) {
+			case "WithContext", "WithFields", "WithField":
+				if !slices.ContainsFunc(b.Nodes[before:], flowBoundary) {
+					b.Nodes[entry-1].resume = next
+				}
+			}
+		}
+	}
+	return entry
+}
+
+func flowBoundary(n FlowNode) bool {
+	return n.Resource != nil || n.Database != nil || n.RPC != "" || n.HTTP != nil || n.Boundary != nil || n.Kind == "候选" || n.Kind == "待核实" || n.Candidate
 }
 func (b *flowFrame) callsIn(n ast.Node, next int) int {
 	var calls []*ast.CallExpr
@@ -847,6 +872,10 @@ func (b *flowFrame) inline(c *ast.CallExpr, next int) int {
 			}
 		}
 
+		name := strings.ToLower(shortName(c.Fun))
+		if kind == "业务处理" && strings.HasPrefix(name, "convert") && strings.Contains(name, "grpc") && strings.HasSuffix(name, "error") && !slices.ContainsFunc(b.Nodes[before:start], flowBoundary) {
+			b.Nodes[start-1].resume = next
+		}
 		if kind == "业务处理" && validationCall(shortName(c.Fun)) && !slices.ContainsFunc(b.Nodes[before:start-1], func(n FlowNode) bool {
 			return n.Resource != nil || n.Database != nil || n.Kind == "gRPC" || n.Kind == "候选" || n.Kind == "待核实"
 		}) {

@@ -59,7 +59,8 @@ func (f *BusinessFlow) CoreFlow() *BusinessFlow {
 				continue
 			}
 		}
-		if f.failureOnly(failed, ok, out, in) {
+		validation := len(in[id]) == 1 && strings.HasPrefix(f.Nodes[in[id][0]-1].Text, "校验")
+		if f.failureOnly(failed, ok, out, in, strings.HasPrefix(v.Text, "上一步") && !validation) {
 			skip[id] = ok
 		}
 	}
@@ -164,29 +165,50 @@ func routine(v FlowNode) bool {
 	return false
 }
 
-func (f *BusinessFlow) failureOnly(start, ok int, out [][]FlowLink, in [][]int) bool {
+func (f *BusinessFlow) failureOnly(start, ok int, out [][]FlowLink, in [][]int, errorCheck bool) bool {
 	if start == ok {
 		return false
 	}
-	seen := map[int]bool{}
-	todo := []int{start}
-	for i := 0; i < len(todo); i++ {
-		id := todo[i]
+	// Multiple error classifications may share one return. A second visit
+	// to a completed branch is safe, a back edge to an active one is a retry.
+	const (
+		visiting = 1
+		done     = 2
+	)
+	seen := map[int]int{}
+	var visit func(int) bool
+	visit = func(id int) bool {
 		if id == ok {
-			continue
+			return true
 		}
-		if seen[id] {
-			return false
+		if seen[id] != 0 {
+			return seen[id] == done
 		}
-		seen[id] = true
+		seen[id] = visiting
 		v := f.Nodes[id-1]
-		if v.Candidate {
+		if flowBoundary(v) {
 			return false
+		}
+		if v.resume != 0 {
+			if !visit(v.resume) {
+				return false
+			}
+			seen[id] = done
+			return true
 		}
 		switch v.Kind {
-		case "异常", "结束", "日志":
+		case "异常", "日志":
+		case "结束":
+			// A root function may return a business value on failure, for
+			// example a cached response. Only discard a technical exit.
+			if errorCheck && v.Text != "结束当前处理" && v.Text != "结束请求处理" && v.Text != "错误" && v.Text != "e" && v.Text != "返回空值" && v.Text != "转换服务错误" {
+				return false
+			}
 		case "判断":
-			if !strings.Contains(v.Text, "错误类型") {
+			// In err != nil && err != ErrNoRows the not-found branch can
+			// share the normal continuation. Keep a distinct not-found result.
+			shared := slices.ContainsFunc(out[id], func(e FlowLink) bool { return e.To == ok })
+			if !strings.Contains(v.Text, "错误类型") && !(shared && (strings.Contains(v.Text, "未找到记录") || strings.Contains(v.Text, "未查到记录"))) {
 				return false
 			}
 		case "返回":
@@ -194,18 +216,29 @@ func (f *BusinessFlow) failureOnly(start, ok int, out [][]FlowLink, in [][]int) 
 				return false
 			}
 		case "处理":
-			if !strings.HasPrefix(v.Text, "写入响应") && v.Text != "转换服务错误" {
+			if !v.errorWrap && !strings.HasPrefix(v.Text, "写入响应") && v.Text != "转换服务错误" && v.Text != "错误信息" {
 				return false
 			}
 		default:
 			return false
 		}
 		for _, e := range out[id] {
-			if len(in[e.To]) > 1 && (e.To == ok || f.Nodes[e.To-1].Function != v.Function || f.Nodes[e.To-1].Kind == "结束") {
+			target := f.Nodes[e.To-1]
+			if v.Kind == "异常" && len(in[e.To]) > 1 {
 				continue
 			}
-			todo = append(todo, e.To)
+			if (v.Kind == "异常" || v.Kind == "返回") && target.Function != v.Function {
+				continue
+			}
+			if len(in[e.To]) > 1 && (target.Function != v.Function || target.Kind == "结束") {
+				continue
+			}
+			if !visit(e.To) {
+				return false
+			}
 		}
+		seen[id] = done
+		return true
 	}
-	return true
+	return visit(start)
 }
