@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apolloGraph } from "./apollo-flow.js";
+import { callerGraph } from "./caller-flow.js";
 
 function path(
   route,
@@ -31,7 +31,7 @@ test("merge repeated checkouts and shared suffixes while retaining both routes t
   const direct = path("/a", ["Data.Read"]);
   const copy = structuredClone(direct);
   copy.Apollo.Read = "Config（read.go:23）";
-  const g = apolloGraph([
+  const g = callerGraph([
     direct,
     copy,
     path("/a", ["Index.List", "Data.Read"]),
@@ -49,7 +49,7 @@ test("merge repeated checkouts and shared suffixes while retaining both routes t
 });
 test("only the updating API can reach the write, including with a shared read", () => {
   const read = (r) => path(r, ["Data.Load"], "", ["id = ? FOR UPDATE"]);
-  const g = apolloGraph([
+  const g = callerGraph([
     read("/a"),
     read("/b"),
     path("/a", ["Data.Load"], "UPDATE"),
@@ -63,7 +63,7 @@ test("only the updating API can reach the write, including with a shared read", 
   );
 });
 test("keep different filters, namespaces and config-only paths distinct", () => {
-  const g = apolloGraph([
+  const g = callerGraph([
     path("/a", []),
     path("/a", [], "", ["id > ?"]),
     path("/a", [], null),
@@ -72,5 +72,5 @@ test("keep different filters, namespaces and config-only paths distinct", () => 
   assert.equal(g.rows.length, 4);
   assert.equal(g.nodes.filter((n) => n.type === "read").length, 2);
   assert.equal(g.rows.filter((r) => r.kind === "config").length, 2);
-  assert.deepEqual(apolloGraph([]).nodes, []);
+  assert.deepEqual(callerGraph([]).nodes, []);
 });

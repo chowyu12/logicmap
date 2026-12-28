@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import "./callers.css";
-import "./apollo-flow.css";
-import { mountApollo } from "./apollo-flow.js";
+import "./caller-flow.css";
+import { mountCallerFlow } from "./caller-flow.js";
 
 function esc(value) {
   const span = document.createElement("span");
@@ -95,7 +95,7 @@ function render(report, body, onConfig) {
     body.append(item);
     item.open = Matches.length === 1;
   }
-  if (apollo && Matches.length) {
+  if (Matches.length) {
     const list = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "查看原始反查列表（" + Matches.length + " 条路径）";
@@ -103,7 +103,7 @@ function render(report, body, onConfig) {
     const graph = document.createElement("div");
     body.append(graph, list);
     body.scrollTop = 0;
-    mountApollo(graph, report);
+    mountCallerFlow(graph, report);
   }
 }
 export function openCallers(initial = {}) {

@@ -108,6 +108,24 @@ flowchart TD
 
 ## 反查 HTTP API
 
+### 交互式反向依赖图
+
+在 App 的「反查 API」选择目标，查询后点击节点高亮上下游。可搜索路由、方法或资源，按读写筛选，展开图下方的路径核对原始仓库、Go 函数、gRPC 注册和操作行。CLI 加 `-flow-html` 可导出同一张离线图，不能和 `-json` 同用。
+
+```sh
+logicmap api callers -table orders -flow-html ./workspace > table.html
+logicmap api callers -table orders -column status -flow-html ./workspace > column.html
+logicmap api callers -redis-key 'orders:latest' -flow-html ./workspace > key.html
+logicmap api callers -redis-prefix 'orders:' -flow-html ./workspace > prefix.html
+logicmap api callers -rpc Inventory.Reserve -flow-html ./workspace > rpc.html
+logicmap api callers -func CreateOrder -flow-html . > function.html
+```
+
+- 相同 HTTP 方法和路径共用入口。按调用的 gRPC 序列、访问函数、资源和操作合并业务路径，同一 Go 模块的多个工作副本可共享节点。原始路径在详情中分别保留。节点数字是业务路径数。
+- 数据库按目标表或字段的用途分类。例如只出现在 UPDATE 筛选条件里的字段属于读取。Redis 展示命令、键和过期策略。读写兼有的操作同时出现在「读取」和「写入」筛选中。
+- gRPC 和函数反查根据目标实现和确定的 Go 调用收集可识别的 SQL、Redis 操作，在 JSON 的 `Matches[].Effects` 中保留位置。遇到下一次 RPC 停止。分支可能只在部分请求中执行。仅定位到客户端、动态 SQL 无法解析等情况下，缺少证据的路径标为「读写未确认」。
+- 图基于静态分析，不需要部署或集群数据。导出文件包含本地路径和源码分析结果，分享前请检查。
+
 ### 按 Redis Key 或前缀反查
 
 ```bash

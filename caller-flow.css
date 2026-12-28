@@ -244,3 +244,28 @@
   color: var(--ink, inherit);
   font-weight: 600;
 }
+.am .impl {
+  --ink: #426483;
+}
+.am .both {
+  --ink: #9a397d;
+}
+.am .unknown {
+  --ink: #66758a;
+}
+.am select[hidden] {
+  display: none !important;
+}
+:is(#callers, body) .am input[type="search"] {
+  border-radius: 7px;
+  border: 1px solid #dae2ee;
+  padding: 7px 10px;
+  font:
+    13px system-ui,
+    sans-serif;
+  width: 190px;
+  color: #192d49;
+}
+.am-modes {
+  flex-wrap: wrap;
+}

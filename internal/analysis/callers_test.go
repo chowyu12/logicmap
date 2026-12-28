@@ -57,3 +57,44 @@ func TestCallers(t *testing.T) {
 		t.Fatal("unqualified RPC")
 	}
 }
+
+func TestCallerEffects(t *testing.T) {
+	roots, o := traceFixture(t)
+	writeFixture(t, roots[0], map[string]string{"routes.go": `package web
+ func mount(r Router){r.GET("/one",Direct);r.GET("/other",Unknown);r.GET("/recursive",Recursive)}
+ `})
+	writeFixture(t, roots[2], map[string]string{"deep/impl.go": `package business
+ import kv "github.com/redis/go-redis/v9"
+ type Executor struct{ cache *kv.Client }
+ func New()*Executor{return &Executor{}}
+ func(e *Executor)Read(){ persist(); e.cache.Set(ctx,"recent", value, ttl); headers.Get("not-redis") }
+ func persist(){db.Query("select id from catalog");db.Exec("update catalog set price=? where id=?",price,id); persist()}
+ `})
+	for _, tc := range []struct {
+		rpc, fn       string
+		reads, writes int
+	}{
+		{"Catalog.Read", "", 1, 2}, {"Other.Read", "", 0, 0}, {"", "persist", 1, 1}, {"", "Recursive", 0, 0}, {"", "Direct", 0, 0},
+	} {
+		o.Func = tc.fn
+		g, err := Callers(roots, tc.rpc, o)
+		if err != nil || len(g.Matches) != 1 || g.DistinctRoutes != 1 {
+			t.Fatalf("%+v %v %d", tc, err, len(g.Matches))
+		}
+		reads, writes := 0, 0
+		for _, a := range g.Matches[0].Effects {
+			if a.Read {
+				reads++
+			}
+			if a.Write {
+				writes++
+			}
+			if a.Site.Line <= 0 {
+				t.Fatal(a)
+			}
+		}
+		if reads != tc.reads || writes != tc.writes {
+			t.Fatalf("%+v %+v", tc, g.Matches[0].Effects)
+		}
+	}
+}

@@ -1,43 +1,164 @@
 // Shared by the desktop app and the self-contained CLI export.
 // Keep the original path IDs throughout. Never infer reachability by walking
 // a merged node: that would invent combinations of unrelated branches.
-export function apolloGraph(paths) {
+const accessNames = {
+  read: "读取",
+  write: "写入",
+  both: "读写",
+  unknown: "读写未确认",
+};
+function accessKind(items) {
+  const read = items.some((a) => a.Read),
+    write = items.some((a) => a.Write);
+  return read ? (write ? "both" : "read") : write ? "write" : "unknown";
+}
+export function matchesAccess(kind, mode) {
+  return (
+    !mode ||
+    mode === kind ||
+    (kind === "both" && (mode === "read" || mode === "write"))
+  );
+}
+function describes(report) {
+  const { Apollo: a, Database: d, Redis: r, Function: f, RPC } = report;
+  if (a)
+    return [
+      "Apollo 配置项",
+      [a.Namespace, a.Key].filter(Boolean).join(" / "),
+      "配置连线表示使用关系，不代表每次请求都读取配置。",
+    ];
+  if (d)
+    return [
+      d.Column ? "数据库字段" : "数据库表",
+      [d.Table, d.Column].filter(Boolean).join("."),
+      "读写按目标表或字段的实际用途分类，筛选条件中的字段属于读取。",
+    ];
+  if (r)
+    return [
+      r.Key ? "Redis Key" : r.Prefix ? "Redis 前缀" : "Redis 配置项",
+      r.Key || r.Prefix || r.ConfigKey,
+      "过期策略来自调用参数。" + (report.UnknownKeys || 0) + " 处键未确定。",
+    ];
+  return [
+    f ? "Go 函数" : "gRPC 方法",
+    f?.Name || RPC,
+    "读写依据目标实现及其确定的 Go 调用中识别出的 SQL 和 Redis 操作，不跨下一级 RPC。未确认不代表没有读写。",
+  ];
+}
+// Compare paths within their Go module so two worktrees can share a node,
+// without conflating unrelated modules with identical relative filenames.
+function sourceFile(loc, report) {
+  if (!loc) return "";
+  const repo = report.Repositories?.[loc.Repo];
+  let result = loc.Path,
+    best = -1;
+  for (const mod of repo?.Modules || []) {
+    const prefix = mod.Path === "." || !mod.Path ? "" : mod.Path + "/";
+    if (mod.Name && prefix.length > best && loc.Path.startsWith(prefix)) {
+      result = mod.Name + "/" + loc.Path.slice(prefix.length);
+      best = prefix.length;
+    }
+  }
+  return result;
+}
+function operationRow(p, report) {
+  const access = p.Access || p.Redis;
+  const unresolved = report.RPC && p.Edges.at(-1)?.To < 0;
+  const site = access?.Site;
+  const impl = unresolved
+    ? null
+    : (site &&
+        p.Nodes.findLast(
+          (n) =>
+            n.Root === site.Root && n.Path === site.Path && n.Line <= site.Line,
+        )) ||
+      p.Nodes.at(-1);
+  const source = [impl?.Name, sourceFile(impl, report)];
+  const effects = p.Effects || [];
+  const kind = accessKind(access ? [access] : effects);
+  const op = access?.Operation || accessNames[kind];
+  const details = effects.map(
+    (e) => accessNames[accessKind([e])] + " · " + e.System + " " + e.Operation,
+  );
+  const title = impl?.Name || "仅定位到客户端";
+  let terminal, resource, subtitle;
+  if (access) {
+    resource = p.Redis
+      ? access.Key || "未知键"
+      : [report.Database.Table, report.Database.Column]
+          .filter(Boolean)
+          .join(".");
+    subtitle = p.Redis
+      ? [access.Expiry, access.TTL].filter(Boolean).join(" · ")
+      : access.Roles.join("、");
+    terminal = [
+      kind,
+      op,
+      resource,
+      subtitle,
+      sourceFile(access.Site, report),
+      access.Site.Line,
+    ];
+  } else {
+    terminal = [kind, source, details];
+    subtitle = unresolved
+      ? "未匹配到服务实现"
+      : [...new Set(details)].slice(0, 3).join(" · ") +
+        (new Set(details).size > 3 ? " …" : "");
+  }
+  return {
+    source,
+    kind,
+    op,
+    title,
+    resource,
+    subtitle,
+    terminal: JSON.stringify(terminal),
+    details,
+  };
+}
+
+function apolloRow(a) {
+  const q = a.Query;
+  const op = q ? (q.Operation || "SELECT").toUpperCase() : "";
+  const kind = !op ? "config" : op === "SELECT" ? "read" : "write";
+  const source = [
+    a.Namespace,
+    a.Key,
+    a.Source,
+    a.Site.Name,
+    a.Site.Path,
+    a.Read.replace(/:\d+）/g, "）"),
+  ];
+  const terminal = JSON.stringify([
+    op,
+    q?.Instance,
+    q?.Tables,
+    q?.Filters,
+    q?.Writes,
+    q?.Order,
+    q?.Pagination,
+    q?.Columns,
+    q?.Returns,
+    q?.Engine,
+    q?.Count,
+    q?.Rules?.map((v) => v.replace(/:\d+）/g, "）")),
+    q?.Alternatives,
+    q?.FlowLines?.filter((l) => !l.startsWith("读取 · ")),
+  ]);
+  return { a, q, source, terminal, kind, op };
+}
+export function callerGraph(paths, report = {}) {
   const key = JSON.stringify;
   const groups = new Map();
   const branches = new Map();
   let depth = 0;
   for (const p of paths) {
-    const a = p.Apollo,
-      q = a.Query;
+    const item = p.Apollo ? apolloRow(p.Apollo) : operationRow(p, report);
+    const { source, terminal } = item;
     const route = p.Method + " " + p.Path;
     const rpc = p.Edges.map((e) => e.RPC).filter(Boolean);
     depth = Math.max(depth, rpc.length);
-    const op = q ? (q.Operation || "SELECT").toUpperCase() : "";
-    const kind = !op ? "config" : op === "SELECT" ? "read" : "write";
-    const source = [
-      a.Namespace,
-      a.Key,
-      a.Source,
-      a.Site.Name,
-      a.Site.Path,
-      a.Read.replace(/:\d+）/g, "）"),
-    ];
-    const terminal = key([
-      op,
-      q?.Instance,
-      q?.Tables,
-      q?.Filters,
-      q?.Writes,
-      q?.Order,
-      q?.Pagination,
-      q?.Columns,
-      q?.Returns,
-      q?.Engine,
-      q?.Count,
-      q?.Rules?.map((v) => v.replace(/:\d+）/g, "）")),
-      q?.Alternatives,
-      q?.FlowLines?.filter((l) => !l.startsWith("读取 · ")),
-    ]);
     const branch = key([route, rpc, source]);
     if (!branches.has(branch)) branches.set(branch, new Set());
     branches.get(branch).add(terminal);
@@ -46,23 +167,29 @@ export function apolloGraph(paths) {
       groups.set(signature, {
         route,
         rpc,
-        source,
-        terminal,
+        ...item,
         branch,
-        kind,
-        op,
-        a,
-        q,
         paths: [],
       });
     groups.get(signature).paths.push(p);
   }
   const rows = [...groups.values()];
+  const scopes = new Map(),
+    exits = new Map();
+  for (const [branch, targets] of branches) {
+    const signature = key([...targets].sort());
+    if (!scopes.has(signature)) scopes.set(signature, scopes.size);
+    branches.set(branch, scopes.get(signature));
+  }
   for (const row of rows) {
     // Only share an upstream segment when the set of possible exits agrees.
-    row.scope = key([row.source, [...branches.get(row.branch)].sort()]);
+    row.scope = key([row.source, branches.get(row.branch)]);
+    const chain = key([row.route, row.rpc]);
+    if (!exits.has(chain)) exits.set(chain, new Set());
+    exits.get(chain).add(row.scope);
+    row.chain = chain;
     row.order = key([
-      row.a.Namespace,
+      row.a?.Namespace,
       row.rpc.at(-1),
       String(10000 - row.rpc.length),
       row.route,
@@ -70,6 +197,13 @@ export function apolloGraph(paths) {
       row.kind,
       row.op,
     ]);
+  }
+  // A single RPC can reach multiple access functions. Merge its prefix
+  // within that route and only reuse it across routes with identical exits.
+  for (const [chain, targets] of exits) {
+    const signature = key([...targets].sort());
+    if (!scopes.has(signature)) scopes.set(signature, scopes.size);
+    exits.set(chain, scopes.get(signature));
   }
   rows.sort((a, b) => a.order.localeCompare(b.order));
   const nodes = new Map(),
@@ -104,11 +238,41 @@ export function apolloGraph(paths) {
       put(
         depth - rpc.length + j + 1,
         "rpc",
-        [scope, rpc.slice(j)],
+        [exits.get(row.chain), rpc.slice(j)],
         pieces.pop(),
         pieces.join("."),
         "gRPC",
       );
+    }
+    if (!a) {
+      if (row.resource) {
+        put(
+          depth + 1,
+          "impl",
+          scope,
+          row.title,
+          row.source[1].split("/").slice(-2).join("/"),
+          "调用位置",
+        );
+        put(
+          depth + 2,
+          kind,
+          terminal,
+          row.resource,
+          row.subtitle,
+          accessNames[kind] + " · " + op,
+        );
+      } else {
+        put(
+          depth + 1,
+          kind,
+          scope,
+          row.title,
+          row.subtitle,
+          (report.RPC ? "服务实现" : "目标函数") + " · " + accessNames[kind],
+        );
+      }
+      continue;
     }
     put(depth + 1, "config", scope, a.Key, a.Source, a.Namespace);
     if (q) {
@@ -134,8 +298,16 @@ export function apolloGraph(paths) {
     ...Array.from({ length: depth }, (_, i) =>
       depth === 1 ? "gRPC 服务" : "gRPC · " + (i + 1),
     ),
-    "配置依赖",
+    rows[0]?.a
+      ? "配置依赖"
+      : rows[0]?.resource
+        ? "访问函数"
+        : report.RPC
+          ? "服务实现"
+          : "目标函数",
   ];
+  if (rows[0]?.resource)
+    columns.push(report.Redis ? "Redis 操作" : "数据库操作");
   if (rows.some((r) => r.q)) columns.push("数据库操作");
   return {
     rows,
@@ -145,12 +317,12 @@ export function apolloGraph(paths) {
   };
 }
 
-export function mountApollo(root, report) {
-  const all = apolloGraph(report.Matches);
+export function mountCallerFlow(root, report) {
+  const all = callerGraph(report.Matches, report);
   root.className = "am";
-  root.innerHTML = `<div class="am-heading"><div><small>APOLLO　/　配置影响分析</small><h2></h2></div><div class="am-count"></div></div>
+  root.innerHTML = `<div class="am-heading"><div><small></small><h2></h2></div><div class="am-count"></div></div>
   <div class="am-tools"><div class="am-modes"></div><select aria-label="按命名空间筛选"><option value="">全部命名空间</option></select>
-  <button data-reset>重置</button><div class="am-space"></div><button data-zoom="-1" aria-label="缩小">−</button><button data-zoom="0">适宽</button><button data-zoom="1" aria-label="放大">＋</button></div>
+  <input type="search" aria-label="搜索路径" placeholder="搜索路由、方法或资源"><button data-reset>重置</button><div class="am-space"></div><button data-zoom="-1" aria-label="缩小">−</button><button data-zoom="0">适宽</button><button data-zoom="1" aria-label="放大">＋</button></div>
   <div class="am-note"></div><div class="am-viewport"><div class="am-size"><div class="am-board"></div></div></div>
   <div class="am-info"></div><div class="am-foot"></div>`;
   const find = (s) => root.querySelector(s);
@@ -165,10 +337,11 @@ export function mountApollo(root, report) {
     board = find(".am-board"),
     info = find(".am-info"),
     ns = find("select");
-  const target = report.Apollo;
-  find("h2").textContent = [target.Namespace, target.Key]
-    .filter(Boolean)
-    .join(" / ");
+  const [label, title, note] = describes(report);
+  find(".am-heading small").textContent = label + "　/　反向依赖分析";
+  find("h2").textContent = title;
+  const search = find("input");
+  ns.hidden = !report.Apollo;
   find(".am-count").textContent =
     (report.DistinctRoutes || 0) +
     " 条路由　" +
@@ -183,9 +356,11 @@ export function mountApollo(root, report) {
     report.MissingEntries +
     " 个入口未解析，" +
     report.Gaps +
-    " 处调用未解析。配置连线表示使用关系，不代表每次请求都读取配置。";
-  for (const name of new Set(all.rows.map((r) => r.a.Namespace)))
-    ns.add(new Option(name, name));
+    " 处调用未解析。" +
+    note;
+  if (report.Apollo)
+    for (const name of new Set(all.rows.map((r) => r.a.Namespace)))
+      ns.add(new Option(name, name));
   let mode = "",
     zoom = 0,
     graph,
@@ -197,7 +372,12 @@ export function mountApollo(root, report) {
     const name =
       row.route +
       "　→　" +
-      [...row.rpc.map((v) => v.split(".").pop()), row.a.Namespace, row.op]
+      [
+        ...row.rpc.map((v) => v.split(".").pop()),
+        row.a?.Namespace || row.title,
+        row.resource,
+        row.op,
+      ]
         .filter(Boolean)
         .join(" → ");
     add(
@@ -208,7 +388,7 @@ export function mountApollo(root, report) {
     );
     for (const p of row.paths) {
       const a = p.Apollo,
-        db = a.Query,
+        db = a?.Query,
         repo = report.Repositories[p.Repo];
       const d = add(outer, "details", "am-original", "");
       add(
@@ -230,7 +410,7 @@ export function mountApollo(root, report) {
         p.Nodes.forEach((n, i) => {
           const line = add(d, "div", "am-hop", n.Name);
           add(line, "small", "", where(n));
-          if (i === a.Before) {
+          if (i === a?.Before) {
             const cfg = add(
               d,
               "div",
@@ -261,6 +441,37 @@ export function mountApollo(root, report) {
                 edge.Line,
             );
         });
+        const access = p.Access || p.Redis;
+        if (access) {
+          const end = add(
+            d,
+            "div",
+            "am-hop " + row.kind,
+            accessNames[row.kind] + " · " + row.op + " · " + row.resource,
+          );
+          for (const text of [
+            row.subtitle,
+            access.Evidence,
+            where(access.Site),
+          ].filter(Boolean))
+            add(end, "small", "", text);
+          for (const client of access.Clients || [])
+            add(
+              end,
+              "small",
+              "",
+              "客户端 · " + client.Name + " · " + where(client),
+            );
+        }
+        for (const [i, e] of (p.Effects || []).entries()) {
+          const end = add(
+            d,
+            "div",
+            "am-hop " + accessKind([e]),
+            row.details[i],
+          );
+          add(end, "small", "", where(e.Site));
+        }
         if (db) {
           const end = add(
             d,
@@ -280,7 +491,8 @@ export function mountApollo(root, report) {
   }
   function highlight(node) {
     selected = node;
-    const match = (obj) => !node || obj.rows.some((i) => node.rows.includes(i));
+    const selectedRows = new Set(node?.rows);
+    const match = (obj) => !node || obj.rows.some((i) => selectedRows.has(i));
     for (const obj of [...graph.nodes, ...graph.links]) {
       obj.el.classList.toggle("am-dim", !match(obj));
       obj.el.classList.toggle("am-active", !!node && match(obj));
@@ -293,8 +505,15 @@ export function mountApollo(root, report) {
     close.onclick = () => highlight(null);
     const rows = node.rows.map((i) => graph.rows[i]);
     add(info, "strong", "", node.title + "　·　" + rows.length + " 条业务路径");
-    const facts = new Set(rows.flatMap((r) => r.q?.FlowLines || []));
-    if (node.type === "config" || node.type === "read" || node.type === "write")
+    const facts = new Set(
+      rows.flatMap((r) => r.q?.FlowLines || r.details || []),
+    );
+    if (
+      node.type === "config" ||
+      node.type === "read" ||
+      node.type === "write" ||
+      node.type === "both"
+    )
       for (const fact of facts) add(info, "span", "am-fact", fact);
     for (const row of rows) evidence(row, rows.length === 1);
     info.scrollIntoView({ block: "nearest" });
@@ -319,15 +538,34 @@ export function mountApollo(root, report) {
     board.replaceChildren();
     for (const btn of find(".am-modes").children)
       btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
-    graph = apolloGraph(
-      all.rows
-        .filter(
-          (r) =>
-            (!mode || r.kind === mode) &&
-            (!ns.value || r.a.Namespace === ns.value),
-        )
-        .flatMap((r) => r.paths),
-    );
+    const term = search.value.trim().toLowerCase();
+    graph =
+      !mode && !term && !ns.value
+        ? all
+        : callerGraph(
+            all.rows
+              .filter(
+                (r) =>
+                  (!term ||
+                    [
+                      r.route,
+                      ...r.rpc,
+                      r.title,
+                      r.resource,
+                      r.op,
+                      r.subtitle,
+                      r.a?.Key,
+                      ...(r.details || []),
+                    ]
+                      .join(" ")
+                      .toLowerCase()
+                      .includes(term)) &&
+                  matchesAccess(r.kind, mode) &&
+                  (!ns.value || r.a?.Namespace === ns.value),
+              )
+              .flatMap((r) => r.paths),
+            report,
+          );
     const { rows, nodes, columns, links } = graph;
     find(".am-note").textContent = rows.length
       ? rows.length +
@@ -368,8 +606,11 @@ export function mountApollo(root, report) {
       if (n.subtitle) add(el, "small", "", n.subtitle);
       el.onclick = () => highlight(selected === n ? null : n);
       el.setAttribute("aria-pressed", "false");
+    }
+    for (const n of nodes) {
       const i = n.rows[Math.floor(n.rows.length / 2)];
-      height[i] = Math.max(height[i], el.offsetHeight);
+      n.height = n.el.offsetHeight;
+      height[i] = Math.max(height[i], n.height);
     }
     let bottom = 42;
     const y = height.map((h) => {
@@ -380,7 +621,7 @@ export function mountApollo(root, report) {
     // Keep each column collision-free even when branches interleave.
     const last = columns.map(() => 36);
     for (const n of nodes) {
-      const h = n.el.offsetHeight;
+      const h = n.height;
       const top = Math.max(
         last[n.col] + 6,
         (y[n.rows[0]] + y[n.rows.at(-1)]) / 2 - h / 2,
@@ -423,9 +664,11 @@ export function mountApollo(root, report) {
     ["", "全部"],
     ["read", "读取"],
     ["write", "写入"],
+    ["both", "读写"],
+    ["unknown", "未确认"],
     ["config", "仅配置"],
   ]) {
-    if (id && !all.rows.some((r) => r.kind === id)) continue;
+    if (id && !all.rows.some((r) => matchesAccess(r.kind, id))) continue;
     const btn = add(find(".am-modes"), "button", "", label);
     btn.dataset.mode = id;
     btn.onclick = () => {
@@ -433,9 +676,11 @@ export function mountApollo(root, report) {
       draw();
     };
   }
+  search.oninput = draw;
   ns.onchange = draw;
   find("[data-reset]").onclick = () => {
     mode = "";
+    search.value = "";
     ns.value = "";
     zoom = 0;
     draw();

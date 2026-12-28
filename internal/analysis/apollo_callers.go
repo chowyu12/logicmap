@@ -103,10 +103,5 @@ func (out *CallerReport) apolloPaths(ws Workspace, roots []string, entries map[L
 		}
 	})
 
-	routes := map[[2]string]bool{}
-	for _, p := range out.Matches {
-		routes[[2]string{p.Method, p.Path}] = true
-	}
-	out.DistinctRoutes = len(routes)
 	slices.SortStableFunc(out.Matches, func(a, b CallerPath) int { return a.apiIndex - b.apiIndex })
 }

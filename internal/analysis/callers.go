@@ -23,8 +23,9 @@ type CallerReport struct {
 	Matches                                  []CallerPath
 }
 type CallerPath struct {
-	Apollo       *ApolloAccess `json:",omitempty"`
-	Redis        *RedisAccess  `json:",omitempty"`
+	Effects      []CallerEffect `json:",omitempty"`
+	Apollo       *ApolloAccess  `json:",omitempty"`
+	Redis        *RedisAccess   `json:",omitempty"`
 	apiIndex     int
 	Access       *DatabaseAccess `json:",omitempty"`
 	Method, Path string
@@ -123,12 +124,16 @@ func callers(paths []string, rpc string, o TraceOptions, db *DatabaseTarget, red
 		out.databasePaths(ws.APIs, entries, incoming, queue)
 	} else {
 		out.paths(ws.APIs, entries, incoming, target, seeds, nil, nil)
+		out.callerEffects(queue, incoming)
 	}
+	routes := map[[2]string]bool{}
 	seen := map[int]bool{}
 	for _, p := range out.Matches {
 		seen[p.apiIndex] = true
+		routes[[2]string{p.Method, p.Path}] = true
 	}
 	out.MatchedAPIs = len(seen)
+	out.DistinctRoutes = len(routes)
 	return out, nil
 }
 func (out *CallerReport) paths(apis []API, entries map[Location]*method, incoming map[*method][]arc, target *method, seeds, tail []arc, access *DatabaseAccess) {

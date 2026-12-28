@@ -16,8 +16,8 @@ logicmap api search 关键词 [目录 ...]
 logicmap api show METHOD /path [目录 ...]
 logicmap api trace METHOD /path [-live 名称 | -http-config 文件] [-fetch-deps] [-logic | -db | -flow | -flow-services | -flow-core | -flow-full | -flow-html] [-rpc 关键字 | -json] [-depth 32] [-repo N] [目录 ...]
 logicmap api callers -apollo 配置项或前缀* [-namespace 命名空间] [-config-env 环境] [-json | -flow-html] [目录 ...]
-logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json] [目录 ...]
-logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json] [目录 ...]`
+logicmap api callers (-redis-key 键 | -redis-prefix 前缀 | -redis-config 配置项) [-config 文件或HTTPS地址] [-config-env 环境] [-access read|write] [-json | -flow-html] [目录 ...]
+logicmap api callers (-table 表名 [-column 字段] [-access read|write] | -rpc Service.Method | -func Name [-root N -file path -line N]) [-json | -flow-html] [目录 ...]`
 
 func apiCommand(args []string, w io.Writer) error {
 	if len(args) == 0 {
@@ -180,7 +180,7 @@ func callers(args []string, w io.Writer) error {
 	flags.StringVar(&o.File, "file", "", "相对根目录的文件路径")
 	flags.IntVar(&o.Line, "line", 0, "函数声明行")
 	flags.IntVar(&o.Root, "root", -1, "根目录编号")
-	apolloHTML := flags.Bool("flow-html", false, "导出 Apollo 依赖交互流程图")
+	flowHTML := flags.Bool("flow-html", false, "导出反向依赖交互流程图")
 	var apollo analysis.ApolloTarget
 	flags.StringVar(&apollo.Key, "apollo", "", "本地 Apollo 配置项或以 * 结尾的前缀")
 	flags.StringVar(&apollo.Namespace, "namespace", "", "限定 Apollo 命名空间")
@@ -202,8 +202,8 @@ func callers(args []string, w io.Writer) error {
 		}
 		return err
 	}
-	if *apolloHTML && (apollo.Key == "" || *jsonMode) {
-		return fmt.Errorf("-flow-html 需要 -apollo，不能与 -json 同用")
+	if *flowHTML && *jsonMode {
+		return fmt.Errorf("-flow-html 不能与 -json 同用")
 	}
 	var g analysis.CallerReport
 	var err error
@@ -238,8 +238,8 @@ func callers(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *apolloHTML {
-		return writeApolloHTML(w, g)
+	if *flowHTML {
+		return writeCallerHTML(w, g)
 	}
 	if *jsonMode {
 		return json.NewEncoder(w).Encode(g)
